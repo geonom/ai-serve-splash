@@ -144,3 +144,19 @@ def test_splash_capping_memory_gb_is_noticed():
     log = "planning ...\nwarning: --max-memory 18G would exceed the most it can set on this Mac; using 16.8G\nready"
     assert "capped" in rules.memory_cap_note(log) and "16.8G" in rules.memory_cap_note(log)
     assert rules.memory_cap_note("all fine") is None
+
+
+def test_short_memory_streams_experts_instead_of_giving_up():
+    """Test Mac 2026-12-13: --expert-memory 8G started with 1.7 GB less (6 % slower answers), 6G 3.4 GB less (15 %),
+    4G 5.9 GB less (30 %); every refused start lacked 0.3-0.7 GB. Splash also wants 2 GB left for macOS."""
+    moe = {"model": "unsloth/Qwen3.6-35B-A3B-GGUF:UD-Q2_K_XL", "args": []}
+    # 13 GB free, a full start took 14 GB, about 30 % of it outside the experts: 13 - 2 - 4.2 -> 6 GB for experts
+    assert rules.expert_budget(moe, available=13 * GIB, need=14 * GIB, base=None) == 6
+    assert rules.expert_budget(moe, available=13 * GIB, need=14 * GIB, base=4 * GIB) == 7      # learned base
+    assert rules.expert_budget(moe, available=17 * GIB, need=14 * GIB, base=None) is None      # enough: no squeeze
+    assert rules.expert_budget(moe, available=9 * GIB, need=14 * GIB, base=None) is None       # under 4 GB: too slow
+    assert rules.expert_budget(moe, available=13 * GIB, need=None, base=None) is None          # nothing known
+    dense = {"model": "unsloth/Qwen3.8-27B-GGUF:UD-IQ3_XXS", "args": []}
+    assert rules.expert_budget(dense, available=13 * GIB, need=14 * GIB, base=None) is None    # no routed experts
+    own = {**moe, "args": ["--expert-memory", "5G"]}
+    assert rules.expert_budget(own, available=13 * GIB, need=14 * GIB, base=None) is None      # the owner's own wins

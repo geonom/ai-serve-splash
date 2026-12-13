@@ -2,6 +2,7 @@
 Splash, swapping models, stopping, failures, taking over after a restart, and setup's fetch."""
 import json
 import os
+import threading
 import time
 
 import psutil
@@ -219,3 +220,53 @@ def test_a_proxy_setting_doesnt_reach_the_local_calls(plugin, monkeypatch):
     monkeypatch.delenv("no_proxy", raising=False)
     with client(plugin) as c:
         assert c.post("/v1/chat/completions", json={"model": "splash-a", "messages": []}).status_code == 200
+
+
+MOE = {"models": [{"id": "splash-moe", "model": "org/X-35B-A3B-GGUF:Q2", "label": "MoE"}]}
+
+
+def test_short_memory_streams_the_experts(plugin, monkeypatch):
+    """A full start took 14 GB; 13 GB are free: Splash starts with --expert-memory (test Mac: 6G cost 15 % answer
+    speed and started at once where full starts were refused), and the status says so."""
+    plugin.models_path_for_test.write_text(json.dumps(MOE))
+    plugin.note_need({"id": "splash-moe"}, 14 * GIB)
+    monkeypatch.setattr(plugin, "free_memory", lambda: 13 * GIB)
+    with client(plugin) as c:
+        r = c.post("/v1/chat/completions", json={"model": "splash-moe", "messages": []})
+        st = c.get("/plugin/status").json()
+    assert r.status_code == 200, r.text
+    argv = r.json()["argv"]
+    assert argv[argv.index("--expert-memory") + 1] == "6G"
+    assert any(f["label"] == "Memory" and "6 GB" in f["value"] for f in st["facts"])
+
+
+def test_a_refused_full_start_is_tried_again_with_streamed_experts(plugin, monkeypatch, tmp_path):
+    plugin.models_path_for_test.write_text(json.dumps(MOE))
+    plugin.note_need({"id": "splash-moe"}, 14 * GIB)
+    free = {"now": 20 * GIB}
+    monkeypatch.setattr(plugin, "free_memory", lambda: free["now"])
+    left = tmp_path / "left"
+    left.write_text("1")
+    monkeypatch.setenv("FAKE_SPLASH_MEMORY_FILE", str(left))
+    real_spawn = plugin.Splash._spawn
+
+    def spawn(self, m, extra=None):                   # after the first (full) start, other programs took memory
+        real_spawn(self, m, extra)
+        free["now"] = 13 * GIB
+    monkeypatch.setattr(plugin.Splash, "_spawn", spawn)
+    with client(plugin) as c:
+        r = c.post("/v1/chat/completions", json={"model": "splash-moe", "messages": []})
+    assert r.status_code == 200, r.text
+    assert "--expert-memory" in r.json()["argv"] and left.read_text() == "0"
+
+
+def test_a_starting_model_is_listed_as_loading(plugin, monkeypatch):
+    """The menu bar icon showed "no model loaded" while the plugin started Splash (test Mac 2026-12-13)."""
+    monkeypatch.setenv("FAKE_SPLASH_DELAY", "2")
+    with client(plugin) as c:
+        t = threading.Thread(target=lambda: c.post("/v1/chat/completions", json={"model": "splash-a", "messages": []}))
+        t.start()
+        time.sleep(0.8)
+        workers = c.get("/plugin/status").json()["workers"]
+        t.join(20)
+    assert [(w["id"], w["loaded"]) for w in workers] == [("splash-a", False)]

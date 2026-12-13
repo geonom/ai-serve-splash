@@ -68,6 +68,20 @@ in Splash's prompt cache, at most 150 tokens of answer:
 A free-text answer of 686 tokens came at 124 tokens/s (Splash's draft guessed 25 % of the tokens); a short answer
 whose tokens the draft guessed almost all ran at 344 tokens/s. The start of the downloaded model took about 26 s.
 
+For comparison, the same GGUF file in ai-serve's own llama.cpp (b13075, Metal, flash attention, 40K context, no draft
+model, no vision) on the same Mac:
+
+| | llama.cpp | Splash |
+|---|---|---|
+| Reading a prompt of 2,450 / 9,200 / 34,132 tokens | 911 / 1,144 / 1,019 tokens/s | 3,471 / 3,535 / 2,787 tokens/s |
+| Answering after a long prompt | 51-61 tokens/s | 102-114 tokens/s |
+| Answering in free text (about 650 tokens) | 71 tokens/s | 124 tokens/s |
+| Start | 5-9 s | 26 s (6-14 s once memory was settled) |
+
+Splash read prompts about three times as fast and answered almost twice as fast (its draft model helps there; llama.cpp
+had none). llama.cpp started under the very conditions in which Splash refused three times: it maps the model file and
+keeps no 2 GB reserve for macOS.
+
 `models.json` is read again for every request and can be edited at any time:
 
 ```json
@@ -119,31 +133,47 @@ Environment variables (e.g. in the manifest's `env`):
 Splash plans its memory when it starts and refuses to start when too little is free ("not enough free memory to
 start") -- but only after loading the model, which took 35 to 50 s each time on the test Mac. So the plugin:
 
-- **learns** what each model's start took (free memory before the start minus once it is ready; `logs/memory.json`)
-  and, when clearly less is free than that (or than `memory_gb`), waits up to 20 s for it and otherwise answers at
-  once, in one line, how much is needed and how much is free -- without starting Splash;
-- after a start Splash refused for memory, **tries again only once more memory is free** (512 MB more within 30 s),
-  at most twice;
+- **learns** what each model's start took (free memory before the start minus once it is ready; `logs/memory.json`);
+- when a full start likely won't fit (less free than it took plus the 2 GB Splash keeps for macOS), starts a model
+  with routed experts (names like `-35B-A3B`) with **`--expert-memory`**: Splash then streams the experts from their
+  files instead of holding all of them -- a bit slower, but it starts. The plugin's status says so. A model without
+  routed experts, or a value in its `args`, is left as it is;
+- when even that wouldn't leave 4 GB for the experts, waits up to 20 s for memory and otherwise answers at once, in
+  one line, how much is needed and how much is free -- without starting Splash;
+- after a start Splash refused for memory, tries again at once with less for the experts, or else only once more
+  memory is free (512 MB more within 30 s), at most twice;
 - answers a shortage with **507** (no room, ai-serve's own code for it): ai-serve's gateway doesn't try such a request
-  again at once (ai-serve after v0.4.0; v0.4.0 and older retried, so one request could mean up to 12 starts).
+  again at once (ai-serve after v0.4.0; v0.4.0 and older retried, so one request could mean up to 12 starts);
+- lists the model as loading (`loaded: false`) while it starts, also between its own tries.
 
 Splash's own output is in `logs/splash.log`.
 
-What we saw on a MacBook Pro M5 Pro with 24 GB and `splash-qwen3.6-35b-a3b` (macOS 26.7.3, Splash 1.8.1):
+What we measured on a MacBook Pro M5 Pro with 24 GB and `splash-qwen3.6-35b-a3b` (macOS 26.7.3, Splash 1.8.1; memory
+from ai-serve's `/api/gpu/status` before and after a start, one run each):
 
-- Splash needs at least 14,581 MiB for this model and wants 2 GB more left for macOS, so about 4 to 5 GB remain for
-  everything else. The refused starts lacked only 300 to 700 MB each.
+| Start with | Memory at start | Saved | Reading a prompt | Answering |
+|---|---:|---:|---:|---:|
+| nothing (262K context, vision, all experts) | about 14,000 MB | -- | 3,443 tokens/s | 125 tokens/s |
+| `--max-context` 64K down to 16K | 13,582-14,192 MB | none (noise of 300 MB) | | |
+| `--language-only` (at 16K) | 13,043 MB | 0.9 GB (the vision part) | | |
+| `--expert-memory 8G` | 12,329 MB | 1.7 GB | 3,348 (-3 %) | 118 (-6 %) |
+| `--expert-memory 6G` | 10,666 MB | 3.4 GB | 3,317 (-4 %) | 106 (-15 %) |
+| `--expert-memory 4G` | 8,134 MB | 5.9 GB | 3,198 (-7 %) | 88 (-30 %) |
+
+The context is only an upper bound that long prompts fill later; at the start it costs nothing. Every limited start
+began at the first try in 6-7 s; a start with nothing needed two tries (105 s) in the same round. Every refused start
+had lacked only 300 to 700 MB, so 8G would have prevented all of them. Not tested yet: how streamed experts behave over
+a long time with changing topics.
+
 - Its most on this Mac is 16.8 GiB (the Mac's recommended GPU working set less 1 GiB): a larger `memory_gb` is capped
-  there by Splash, so `"memory_gb": 18` worked like none (the plugin's status says when Splash capped it).
-  `"memory_gb": 15` was kept. A useful value on 24 GB is therefore between about 15 and 16.
+  there by Splash (`--max-memory`, the plugin's status says so), so `"memory_gb": 18` worked like none. `"memory_gb":
+  15` was kept, but didn't prevent refused starts while other programs held the memory.
 - `memory_gb` makes ai-serve free room first: for 18 GB it unloaded ComfyUI. It doesn't help against programs outside
   ai-serve.
-- Programs that held the memory: a Docker VM (8.2 GB), Firefox (about 4 GB), a game (3 GB), and a macOS service,
-  `PerfPowerServicesSignpostReader`, that leaked to 22 GB (swap 15.4 of 16 GB). With that service ended and Docker
-  quit, starts worked at the first try in 6 to 14 s; only the very first start right after quitting Docker failed
-  once more, before macOS had let go of the memory.
-- `"args": ["--max-context", "64K"]` started at the first try 3 of 3 times, but there was enough memory anyway; the
-  saving (about 2 GB by Splash's plan) isn't measured yet.
+- Programs that held the memory: a Docker VM (8.2 GB), Firefox (about 4 GB), a game (3 GB), a speech recognition
+  server (two workers of 1.8 GB), and a macOS service, `PerfPowerServicesSignpostReader`, that leaked to 22 GB (swap
+  15.4 of 16 GB). With that service ended and Docker quit, starts worked at the first try in 6 to 14 s; only the very
+  first start right after quitting Docker failed once more, before macOS had let go of the memory.
 
 When Splash is short of memory: open Activity Monitor, sort by memory and close what you don't need -- a Docker VM, a
 browser with many tabs, a game. If `PerfPowerServicesSignpostReader` is near the top (seen on macOS 26.7.3),

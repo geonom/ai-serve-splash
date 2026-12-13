@@ -243,6 +243,30 @@ def need_of(seen: List[int]) -> Optional[int]:
     return max(seen) if seen else None
 
 
+RESERVE = 2 * GIB             # what Splash wants left for macOS when it starts
+EXPERT_FLOOR_GB = 4           # less memory for streamed experts made answers 30 %+ slower on the test Mac
+BASE_SHARE = 0.3              # of a full start, the part outside the routed experts (test Mac: 4.1-4.7 of 14 GB)
+_MOE = re.compile(r"-A\d+(?:\.\d+)?B\b", re.IGNORECASE)   # Qwen3.6-35B-A3B: 3B active of 35B -- routed experts
+
+
+def is_moe(model: str) -> bool:
+    return bool(_MOE.search(model or ""))
+
+
+def expert_budget(m: Dict[str, Any], available: int, need: Optional[int], base: Optional[int]) -> Optional[int]:
+    """GB for `--expert-memory` when a full start likely won't fit (less free than it took plus Splash's reserve):
+    Splash then streams the routed experts from their files instead of holding them all -- a bit slower, but it
+    starts (test Mac 2026-12-13: 8G -1.7 GB at -6 % answer speed, 6G -3.4 GB at -15 %, 4G -5.9 GB at -30 %).
+    None: it fits, nothing is known, the model has no routed experts, the owner set it, or it would be under 4 GB."""
+    if not need or not is_moe(m.get("model", "")) or "--expert-memory" in [a.split("=", 1)[0] for a in m.get("args", [])]:
+        return None
+    if available >= need + RESERVE:
+        return None
+    rest = base if base else int(need * BASE_SHARE)
+    gb = int((available - RESERVE - rest) // GIB)
+    return gb if gb >= EXPERT_FLOOR_GB else None
+
+
 _CAPPED = re.compile(r"exceed the most it can set[^\n]*", re.IGNORECASE)
 
 

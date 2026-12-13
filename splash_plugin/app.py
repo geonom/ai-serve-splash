@@ -111,9 +111,19 @@ def need_for(m: Dict[str, Any]) -> Optional[int]:
     return int(m["memory_gb"] * 1024 ** 3) if m.get("memory_gb") else None
 
 
-def note_need(m: Dict[str, Any], measured: int) -> None:
+def base_for(m: Dict[str, Any]) -> Optional[int]:
+    """What a start with streamed experts took besides them (learned), or None."""
+    return rules.need_of(load_needs().get(m["id"] + "#base", []))
+
+
+def note_need(m: Dict[str, Any], measured: int, experts_gb: Optional[int] = None) -> None:
+    """A start took `measured`: a full one teaches the need, one with --expert-memory the part besides the experts."""
     needs = load_needs()
-    needs[m["id"]] = rules.learn_need(needs.get(m["id"], []), measured)
+    if experts_gb:
+        key = m["id"] + "#base"
+        needs[key] = rules.learn_need(needs.get(key, []), measured - experts_gb * 1024 ** 3)
+    else:
+        needs[m["id"]] = rules.learn_need(needs.get(m["id"], []), measured)
     try:
         NEEDS.parent.mkdir(exist_ok=True)
         NEEDS.write_text(json.dumps(needs), encoding="utf-8")
@@ -146,6 +156,7 @@ class Splash:
         self.error: Optional[str] = None
         self.cond = asyncio.Condition()
         self.idle_task: Optional[asyncio.Task] = None
+        self.experts: Optional[int] = None      # GB for streamed experts the running Splash was started with
 
     # ---- the process
     def alive(self) -> bool:
@@ -185,7 +196,7 @@ class Splash:
         self.current = listed if rules.same(listed, started) else started
         logger.info(f"took over Splash (pid {self.pid}) serving {rec.get('model')}")
 
-    def _spawn(self, m: Dict[str, Any]) -> None:
+    def _spawn(self, m: Dict[str, Any], extra: Optional[List[str]] = None) -> None:
         exe = find_splash()
         if not exe:
             raise HTTPException(status_code=503, detail="The Splash CLI isn't installed: run ./setup.sh (it installs "
@@ -197,7 +208,7 @@ class Splash:
                 LOG.replace(LOG.with_suffix(".log.1"))
         except OSError:
             pass
-        cmd = rules.command(exe, m, INTERNAL_PORT)
+        cmd = rules.command(exe, {**m, "args": list(m["args"]) + list(extra or [])}, INTERNAL_PORT)
         with open(LOG, "a", encoding="utf-8") as log:
             log.write(f"\n=== {time.strftime('%Y-%m-%d %H:%M:%S')}  {' '.join(cmd)}\n")
             log.flush()
@@ -208,7 +219,7 @@ class Splash:
                 raise HTTPException(status_code=503, detail=f"Splash didn't start: {e}")
         self.pid = self.proc.pid
         PIDFILE.write_text(json.dumps({"pid": self.pid, "id": m["id"], "model": m["model"], "args": m["args"],
-                                       "memory_gb": m.get("memory_gb")}),
+                                       "memory_gb": m.get("memory_gb"), "extra": list(extra or [])}),
                            encoding="utf-8")
         logger.info(f"started Splash (pid {self.pid}) for {m['model']} on 127.0.0.1:{INTERNAL_PORT}")
 
@@ -232,6 +243,7 @@ class Splash:
         """Ends the Splash server and what it started (its own session: started with start_new_session)."""
         pid, proc = self.pid, self.proc
         self.pid = self.proc = None
+        self.experts = None
         if not pid:
             return
         for sig, wait in ((signal.SIGTERM, 30), (signal.SIGKILL, 5)):
@@ -315,21 +327,29 @@ class Splash:
             if self.alive():
                 await self._kill()
             self.current = None
-            short = await wait_for_memory(need_for(m), MEMORY_WAIT_S)
-            if short:                    # clearly too little: say so now, not after loading the model for 40 s
-                raise StartFailed(short, True)
+            need = need_for(m)
+            # a full start likely won't fit: Splash streams the routed experts instead (rules.expert_budget)
+            experts = rules.expert_budget(m, free_memory(), need, base_for(m))
+            if experts is None:
+                short = await wait_for_memory(need, MEMORY_WAIT_S)
+                if short:                # clearly too little: say so now, not after loading the model for 40 s
+                    raise StartFailed(short, True)
             for attempt in range(MEMORY_RETRIES + 1):
                 free_before = free_memory()
                 rid = await self._reserve(m)
+                extra = ["--expert-memory", f"{experts}G"] if experts else []
+                if experts:
+                    logger.info(f"memory is short: starting {m['id']} with --expert-memory {experts}G")
                 try:
-                    self._spawn(m)
+                    self._spawn(m, extra)
                 except HTTPException:
                     await self._settle(rid, None)
                     raise
                 await self._settle(rid, self.pid)
                 try:
                     await self._wait_ready()
-                    note_need(m, free_before - free_memory())
+                    note_need(m, free_before - free_memory(), experts)
+                    self.experts = experts
                     break
                 except StartFailed as e:
                     # short of memory: tried again only once more is free than when it gave up (a test Mac's later
@@ -337,6 +357,10 @@ class Splash:
                     if not e.short_memory or attempt == MEMORY_RETRIES:
                         raise
                     self.pid = self.proc = None
+                    smaller = rules.expert_budget(m, free_memory(), need, base_for(m))
+                    if smaller is not None and (experts is None or smaller < experts):
+                        experts = smaller          # less for the experts: tried again at once
+                        continue
                     at_failure = free_memory()
                     if await wait_for_memory(at_failure + MEMORY_RISE, MEMORY_RETRY_PAUSE_S):
                         logger.info("Splash was short of memory and no more got free -- not trying again")
@@ -412,12 +436,16 @@ class Splash:
         busy = self.inflight > 0 or self.changing
         m = self.current or self.pending
         workers = [{"id": m["id"], "label": m.get("label") or m["id"], "pid": self.pid, "loaded": state == "ready",
-                    "busy": busy, "gpu": 0}] if m and alive and self.pid else []
+                    "busy": busy, "gpu": 0}] if m and ((alive and self.pid) or self.changing) else []
+        # while starting (also between the plugin's own retries, when no Splash runs): listed, not loaded
         facts = [{"label": "Splash", "value": {"stopped": "off", "loading": "loading", "ready": "ready"}[state]}]
         if m and state != "stopped":
             facts.append({"label": "Model", "value": m.get("label") or m["id"]})
         if state == "ready":
             facts.append({"label": "Requests", "value": str(self.inflight)})
+        if self.experts and state == "ready":
+            facts.append({"label": "Memory", "value": f"experts streamed from disk ({self.experts} GB for them): "
+                                                      "memory was short, answers are somewhat slower"})
         if self.error and state == "stopped":
             facts.append({"label": "Last error", "value": self.error[:300]})
         capped = rules.memory_cap_note(log_tail(200)) if m and m.get("memory_gb") else None
