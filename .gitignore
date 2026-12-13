@@ -1,0 +1,8 @@
+.venv/
+logs/
+models.json
+__pycache__/
+.pytest_cache/
+CLAUDE.md
+.ai-serve-core/
+.ai-serve-not-set-up

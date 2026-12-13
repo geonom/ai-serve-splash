@@ -1,0 +1,199 @@
+"""Rules without I/O for the Splash plugin: the model list (models.json), the catalog ai-serve reads, which model a
+request means, the command line `splash serve` gets, and what a request looks like on its way to Splash. Tests:
+tests/test_rules.py.
+
+Splash (github.com/incoai/splash, Apache-2.0) serves one model per server process; this plugin keeps at most one and
+swaps it when another model is asked for (app.py)."""
+from __future__ import annotations
+
+import re
+from typing import Any, Dict, List, Optional, Tuple
+
+# Fields only ai-serve's gateway reads; Splash never sees them.
+GATEWAY_FIELDS = ("keep_alive", "ctx_size", "gpu_id", "parallel", "mtp", "device", "lora")
+
+# Options the plugin sets itself, or that would open the server beyond this computer: never from models.json.
+FORBIDDEN_ARGS = ("--host", "--port", "--api-key")
+
+ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$")
+MAX_MODELS = 50
+MAX_ARGS = 40
+
+# The models Splash itself suggests, best first: install/suggested-models.tsv in github.com/incoai/splash, release
+# 1.8.1 (2026-12-12). (model id for `splash serve --model`, name, the smallest Mac memory in GB the variant is meant
+# for, its download in GB with vision projector and draft, a few words.) Splash's app offers per name the variant with
+# the most memory the Mac has; suggest() does the same.
+SUGGESTED: Tuple[Tuple[str, str, int, int, str], ...] = (
+    ("unsloth/Qwen4-35B-A3B-GGUF:UD-Q4_K_M", "Qwen4-35B-A3B", 24, 37, "Newest, 1M-token context"),
+    ("mlx-community/Qwen4-35B-A3B-4bit", "Qwen4-35B-A3B", 24, 33, "Newest, 1M-token context"),
+    ("unsloth/Qwen3.6-35B-A3B-GGUF:UD-Q4_K_M", "Qwen3.6-35B-A3B", 36, 24, "Fast all-rounder"),
+    ("mlx-community/Qwen3.6-35B-A3B-4bit", "Qwen3.6-35B-A3B", 36, 21, "Fast all-rounder"),
+    ("unsloth/Qwen3.6-35B-A3B-GGUF:UD-Q2_K_XL", "Qwen3.6-35B-A3B", 24, 14, "Fast all-rounder"),
+    ("unsloth/Qwen3.8-27B-GGUF:UD-Q4_K_M", "Qwen3.8-27B", 36, 21, "Strongest at this size, slower"),
+    ("mlx-community/Qwen3.8-27B-4bit", "Qwen3.8-27B", 36, 20, "Strongest at this size, slower"),
+    ("unsloth/Qwen3.8-27B-GGUF:UD-IQ3_XXS", "Qwen3.8-27B", 24, 16, "Strongest at this size, slower"),
+    ("ISTA-DASLab/Qwen3.8-Flash-Next-GSQ-RCO-GGUF:IQ3_S", "Qwen3.8-Flash-Next", 96, 86, "Most capable"),
+    ("ISTA-DASLab/Qwen3.8-Flash-Next-GSQ-RCO-GGUF:Q2_0", "Qwen3.8-Flash-Next", 64, 69, "Most capable"),
+    ("mlx-community/Qwen3.8-Flash-Next-4bit", "Qwen3.8-Flash-Next", 96, 113, "Most capable"),
+    ("unsloth/flint-GGUF:UD-Q4_K_XL", "Flint", 48, 26, "Text only"),
+)
+
+
+class BadModels(ValueError):
+    """models.json can't be used (the message says why)."""
+
+
+def _quant(model: str) -> str:
+    """'unsloth/Qwen4-35B-A3B-GGUF:UD-Q4_K_M' -> 'UD-Q4_K_M'; 'mlx-community/Qwen4-35B-A3B-4bit' -> 'mlx-4bit'."""
+    if ":" in model:
+        return model.rsplit(":", 1)[1]
+    tail = model.rsplit("/", 1)[-1]
+    return "mlx-" + tail.rsplit("-", 1)[-1] if model.startswith("mlx-community/") else tail
+
+
+def suggest(ram_gb: Optional[float]) -> List[Dict[str, Any]]:
+    """models.json's entries for a Mac with this much memory: per name the variant meant for the most memory the Mac
+    has, GGUF before MLX at the same memory (Splash's own order). Unknown memory: the 24 GB variants."""
+    ram = ram_gb if isinstance(ram_gb, (int, float)) and ram_gb > 0 else 24
+    best: Dict[str, Tuple[str, str, int, int, str]] = {}
+    for row in SUGGESTED:
+        model, name, mem, _size, _about = row
+        if mem > ram:
+            continue
+        have = best.get(name)
+        if have is None or mem > have[2]:
+            best[name] = row
+    out = []
+    for model, name, mem, size, about in SUGGESTED:          # keep Splash's order (best first)
+        if best.get(name, (None,))[0] != model:
+            continue
+        out.append({"id": f"splash-{name.lower()}", "model": model,
+                    "label": f"{name} {_quant(model)} (Splash)", "about": about, "download_gb": size,
+                    "vision": name != "Flint"})
+    return out
+
+
+def parse_models(raw: Any) -> List[Dict[str, Any]]:
+    """models.json -> its entries, checked. Raises BadModels naming the first problem (the whole list is refused:
+    a half-read list would make models vanish silently)."""
+    entries = raw.get("models") if isinstance(raw, dict) else raw
+    if not isinstance(entries, list):
+        raise BadModels("models.json: {\"models\": [ ... ]} expected")
+    if len(entries) > MAX_MODELS:
+        raise BadModels(f"models.json: at most {MAX_MODELS} models")
+    out: List[Dict[str, Any]] = []
+    names: Dict[str, str] = {}
+    for i, e in enumerate(entries):
+        where = f"models.json, entry {i + 1}"
+        if not isinstance(e, dict):
+            raise BadModels(f"{where}: an object expected")
+        mid = e.get("id")
+        if not isinstance(mid, str) or not ID_RE.match(mid):
+            raise BadModels(f"{where}: id: letters, digits, '.', '_', '-' (no '/'), at most 80")
+        model = e.get("model")
+        if not isinstance(model, str) or not model.strip() or len(model) > 300 or model.startswith("-"):
+            raise BadModels(f"{where}: model: what `splash serve --model` takes, e.g. "
+                            "unsloth/Qwen4-35B-A3B-GGUF:UD-Q4_K_M")
+        aliases = e.get("aliases") or []
+        if not isinstance(aliases, list) or not all(isinstance(a, str) and ID_RE.match(a) for a in aliases):
+            raise BadModels(f"{where}: aliases: a list of names like the id")
+        args = e.get("args") or []
+        if not isinstance(args, list) or len(args) > MAX_ARGS or not all(isinstance(a, str) for a in args):
+            raise BadModels(f"{where}: args: a list of strings for `splash serve`")
+        for a in args:
+            if a.split("=", 1)[0] in FORBIDDEN_ARGS:
+                raise BadModels(f"{where}: args: {a.split('=', 1)[0]} is set by the plugin (Splash stays on "
+                                "127.0.0.1 behind it)")
+        for n in [mid] + aliases:
+            if n.lower() in names:
+                raise BadModels(f"{where}: the name {n!r} is taken by {names[n.lower()]!r}")
+            names[n.lower()] = mid
+        ctx = e.get("context_length")
+        mem = e.get("memory_gb")
+        out.append({
+            "id": mid, "model": model.strip(), "label": str(e.get("label") or mid)[:120], "aliases": aliases,
+            "context_length": ctx if type(ctx) is int and ctx > 0 else None,
+            "thinking": e.get("thinking") if isinstance(e.get("thinking"), bool) else None,
+            "vision": e.get("vision") if isinstance(e.get("vision"), bool) else None,
+            "args": list(args),
+            "memory_gb": mem if isinstance(mem, (int, float)) and not isinstance(mem, bool) and 0 < mem <= 1024
+            else None,
+        })
+    return out
+
+
+def catalog(models: List[Dict[str, Any]]) -> Dict[str, Any]:
+    """GET /v1/models, ai-serve's catalog -- without starting Splash."""
+    rows = []
+    for m in models:
+        row = {"id": m["id"], "object": "model", "owned_by": "splash", "kind": "chat", "label": m["label"]}
+        for k in ("context_length", "thinking", "vision"):
+            if m[k] is not None:
+                row[k] = m[k]
+        if m["aliases"]:
+            row["aliases"] = m["aliases"]
+        rows.append(row)
+    return {"object": "list", "data": rows}
+
+
+def pick(models: List[Dict[str, Any]], name: Optional[str], current: Optional[str] = None) -> Optional[Dict[str, Any]]:
+    """The model a request means: by id, alias or Splash's own model id (case-insensitive). No name: the one running,
+    else the first. None = not one of ours."""
+    if not models:
+        return None
+    if not name:
+        return next((m for m in models if m["id"] == current), models[0])
+    want = name.strip().lower()
+    for m in models:
+        if want in [n.lower() for n in [m["id"], m["model"]] + m["aliases"]]:
+            return m
+    return None
+
+
+def same(a: Optional[Dict[str, Any]], b: Optional[Dict[str, Any]]) -> bool:
+    """Does a server started for `a` serve `b` as it is configured now (a changed model or args = restart)?"""
+    return bool(a and b and a["id"] == b["id"] and a["model"] == b["model"] and a["args"] == b["args"])
+
+
+def command(exe: str, m: Dict[str, Any], port: int) -> List[str]:
+    """`splash serve` for one model on loopback, never with a key (the plugin is the only client)."""
+    return [exe, "serve", "--model", m["model"], "--host", "127.0.0.1", "--port", str(port)] + list(m["args"])
+
+
+def _thinking_said(path: str, body: Dict[str, Any]) -> bool:
+    kw = body.get("chat_template_kwargs")
+    if isinstance(kw, dict) and "enable_thinking" in kw:
+        return True
+    if "enable_thinking" in body or body.get("reasoning_effort") is not None:
+        return True
+    if path.endswith("responses") and isinstance(body.get("reasoning"), dict) \
+            and body["reasoning"].get("effort") is not None:
+        return True
+    if path.endswith("messages") and isinstance(body.get("thinking"), dict):
+        return True
+    return False
+
+
+def upstream_payload(path: str, body: Dict[str, Any], m: Dict[str, Any]) -> Dict[str, Any]:
+    """A request on its way to Splash: Splash's own model id, the gateway's fields out, and thinking off unless the
+    caller asked for it (ai-serve's rule for every model it serves: the gateway sends nothing about thinking to
+    plugin models, and Qwen's templates think by default). `thinking: true|false` (ai-serve's own switch) becomes
+    chat_template_kwargs.enable_thinking, which Splash reads on Chat, Responses and Messages."""
+    out = {k: v for k, v in body.items() if k not in GATEWAY_FIELDS}
+    out["model"] = m["model"]
+    if path in ("chat/completions", "responses", "messages"):
+        flag = out.pop("thinking") if isinstance(out.get("thinking"), bool) else None
+        if not _thinking_said(path, out):
+            kw = dict(out.get("chat_template_kwargs") or {}) if isinstance(out.get("chat_template_kwargs"), dict) \
+                else {}
+            kw["enable_thinking"] = bool(flag)
+            out["chat_template_kwargs"] = kw
+    return out
+
+
+def state_of(alive: bool, ready: bool, starting: bool) -> str:
+    if starting:
+        return "loading"
+    if alive and ready:
+        return "ready"
+    return "loading" if alive else "stopped"

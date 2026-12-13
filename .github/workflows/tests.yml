@@ -1,0 +1,27 @@
+# The plugin's tests on Linux and an Apple Silicon Mac for every push -- no network (a stand-in script plays Splash).
+name: tests
+on: [push, pull_request, workflow_dispatch]
+permissions:
+  contents: read
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    env:
+      AI_SERVE_CORE: ${{ github.workspace }}/.ai-serve-core
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      # ai-serve itself: tests/test_ai_serve_contract.py checks this plugin's answers with the gateway's own rules
+      - uses: actions/checkout@v7
+        with:
+          repository: geonom/ai-serve
+          path: .ai-serve-core
+      - uses: astral-sh/setup-uv@v10.3.2   # exact version: setup-uv publishes no floating major tags since v8
+      - run: |
+          uv venv --python 3.12 .venv
+          uv pip install --python .venv/bin/python -r requirements-dev.txt
+          .venv/bin/python -m pytest -q

@@ -1,0 +1,27 @@
+{
+  "id": "splash",
+  "name": "Splash",
+  "description": "Language models on an Apple Silicon Mac (M3 or newer, macOS 26.4 or later) through Splash (github.com/incoai/splash) as an ai-serve plugin: starts Splash only when a model is asked for, one model at a time, and stops it when idle.",
+  "command": [
+    "./run.sh"
+  ],
+  "port": 8076,
+  "match": [
+    "splash_plugin.app"
+  ],
+  "health_path": "/health",
+  "status_path": "/plugin/status",
+  "category": "ai",
+  "ui": false,
+  "identity": "none",
+  "provides": {
+    "llm": {
+      "openai": "/v1",
+      "load": "/plugin/load",
+      "status": "/plugin/status",
+      "release": "/plugin/release",
+      "logs": "/plugin/logs",
+      "gpu": "shared"
+    }
+  }
+}

@@ -1,0 +1,119 @@
+# ai-serve-splash
+
+[![tests](https://github.com/geonom/ai-serve-splash/actions/workflows/tests.yml/badge.svg)](https://github.com/geonom/ai-serve-splash/actions/workflows/tests.yml)
+
+A plugin for [ai-serve](https://github.com/geonom/ai-serve) that serves language models on a Mac through
+[Splash](https://github.com/incoai/splash), an inference engine for Apple Silicon. Splash needs an **M3 or newer**
+with **macOS 26.4 or later**, so this plugin runs only there.
+
+ai-serve lists the plugin's models next to its own. A request for one of them starts Splash, and Splash stops again
+after ten minutes without a request.
+
+**State:** alpha. The tests run against a stand-in script that plays Splash. The plugin has not yet been run with the
+real Splash on a Mac.
+
+## What it does
+
+- Lists the models in `models.json` as ai-serve's catalog, without starting Splash.
+- Starts `splash serve` when a request names one of them, and forwards `/v1/chat/completions`, `/v1/completions`,
+  `/v1/responses` and `/v1/messages` (streamed or not).
+- Splash serves one model per server. When another model is asked for, the plugin waits for the running requests (up
+  to 10 minutes), stops Splash and starts it with the other model.
+- Thinking is off unless the request asks for it (`thinking: true`, `reasoning_effort`, or
+  `chat_template_kwargs.enable_thinking`), as for every model ai-serve serves.
+- Splash listens on `127.0.0.1` only, without a key, and only the plugin talks to it. `--host`, `--port` and
+  `--api-key` are refused in `models.json`.
+
+## Install
+
+In ai-serve's dashboard under *Apps & Services → Plugins*, or:
+
+```bash
+./ai-serve plugin add https://github.com/geonom/ai-serve-splash
+```
+
+Its `setup.sh` checks the Mac, makes the plugin's Python environment, installs the Splash CLI with Homebrew
+(`brew install incoai/tap/splash`) if it is missing, and writes `models.json`. It downloads no model.
+
+Splash downloads a model on its first start: 14 to 37 GB for the models below. The first request for a model waits
+for that download. To download one beforehand:
+
+```bash
+./setup.sh --fetch splash-qwen4-35b-a3b
+```
+
+## Models
+
+`setup.sh` writes the models Splash itself suggests for the Mac's memory (its `install/suggested-models.tsv`). For each
+model it picks the variant meant for the most memory the Mac has. On a Mac with 24 GB:
+
+| id in ai-serve | Splash model | Download |
+|---|---|---|
+| `splash-qwen4-35b-a3b` | `unsloth/Qwen4-35B-A3B-GGUF:UD-Q4_K_M` | 37 GB |
+| `splash-qwen3.6-35b-a3b` | `unsloth/Qwen3.6-35B-A3B-GGUF:UD-Q2_K_XL` | 14 GB |
+| `splash-qwen3.8-27b` | `unsloth/Qwen3.8-27B-GGUF:UD-IQ3_XXS` | 16 GB |
+
+Splash's list starts at 24 GB, so on a Mac with less memory `models.json` stays empty; add a model by hand there.
+
+`models.json` is read again for every request and can be edited at any time:
+
+```json
+{"models": [
+  {"id": "splash-qwen3.8-27b", "model": "unsloth/Qwen3.8-27B-GGUF:UD-IQ3_XXS", "label": "Qwen3.8 27B",
+   "aliases": ["qwen-mac"], "vision": true, "args": ["--language-only"]}
+]}
+```
+
+| Field | Meaning |
+|---|---|
+| `id` | The model's name in ai-serve: letters, digits, `.`, `_`, `-`, no `/`. Must not clash with another plugin's. |
+| `model` | What `splash serve --model` takes. |
+| `label`, `aliases` | Shown name; further names a request may use. |
+| `context_length`, `thinking`, `vision` | For ai-serve's catalog. |
+| `args` | More options for `splash serve`, e.g. `["--max-context", "100K"]` or `["--language-only"]`. |
+| `memory_gb` | Optional: the memory to ask ai-serve's GPU manager for before starting. Without it the plugin doesn't ask, and Splash plans its memory by itself. |
+
+## Settings
+
+Environment variables (e.g. in the manifest's `env`):
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `SPLASH_KEEP_ALIVE` | `600` | Seconds without a request until Splash is stopped; `0` = never. |
+| `SPLASH_START_TIMEOUT` | `3600` | Seconds a start may take (the first one downloads the model). |
+| `SPLASH_SWITCH_TIMEOUT` | `600` | Seconds a model swap waits for running requests. |
+| `SPLASH_INTERNAL_PORT` | `8096` | The port Splash listens on behind the plugin. |
+| `SPLASH_BIN` | from `PATH` | The Splash CLI, if it isn't on `PATH` or in Homebrew's folder. |
+| `SPLASH_PLUGIN_MODELS` | `models.json` | Another path for the model list. |
+
+## Endpoints
+
+| Path | Purpose |
+|---|---|
+| `GET /health` | The plugin answers |
+| `GET /v1/models` | The catalog |
+| `POST /v1/...` | Forwarded to Splash (started or swapped first) |
+| `POST /plugin/load` | `{"model"}`: answers once Splash serves it |
+| `GET /plugin/status` | `busy`, `ready`, `state`, `workers`, `facts` |
+| `POST /plugin/release` | Stops Splash; 409 while requests run, unless `force` |
+| `GET /plugin/logs?tail=N` | Splash's output (`logs/splash.log`) |
+
+## Limits
+
+- No embeddings or rerank: Splash's documentation names no endpoints for them.
+- After the plugin restarts, it takes over the Splash it started before (by the process id it noted). A Splash
+  started by hand on another port is left alone.
+
+## Tests
+
+```bash
+uv venv .venv && uv pip install --python .venv/bin/python -r requirements-dev.txt
+.venv/bin/python -m pytest -q
+```
+
+They run on Linux too. `tests/test_ai_serve_contract.py` checks the plugin's answers with ai-serve's own rules; it
+needs a checkout of ai-serve (`AI_SERVE_CORE`, or `../ai-serve` next to this folder).
+
+## License
+
+AGPL-3.0. Splash itself is Apache-2.0; each model has its own licence.
