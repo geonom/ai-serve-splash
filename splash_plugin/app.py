@@ -42,12 +42,15 @@ INTERNAL_PORT = int(_num("SPLASH_INTERNAL_PORT", 8096))
 START_TIMEOUT_S = _num("SPLASH_START_TIMEOUT", 3600)       # the first start of a model downloads it
 SWITCH_TIMEOUT_S = _num("SPLASH_SWITCH_TIMEOUT", 600)      # how long a swap waits for the requests in flight
 MEMORY_RETRIES = int(_num("SPLASH_MEMORY_RETRIES", 2))      # more starts when Splash is short of memory
-MEMORY_RETRY_PAUSE_S = _num("SPLASH_MEMORY_RETRY_PAUSE", 15)
+MEMORY_RETRY_PAUSE_S = _num("SPLASH_MEMORY_RETRY_PAUSE", 30)   # the longest a retry waits for memory to free
+MEMORY_RISE = 512 * 1024 ** 2          # a retry only once this much more is free than when Splash gave up
+MEMORY_WAIT_S = _num("SPLASH_MEMORY_WAIT", 20)                   # before a start: how long a shortage may clear
 KEEP_ALIVE_S = _num("SPLASH_KEEP_ALIVE", 600)              # 0 = never stop for idleness
 ASK_GATEWAY = os.environ.get("SPLASH_ASK_GATEWAY", "1") != "0"
 GATEWAY = os.environ.get("AI_SERVE_URL", "http://127.0.0.1:8030").rstrip("/")
 LOG = HERE / "logs" / "splash.log"
 PIDFILE = HERE / "logs" / "splash.pid"
+NEEDS = HERE / "logs" / "memory.json"      # what each model's starts took, learned (rules.learn_need)
 MAX_LOG = 5 * 1024 * 1024
 SPLASH = f"http://127.0.0.1:{INTERNAL_PORT}"
 # Every call of this plugin goes to this computer (Splash, ai-serve): never through a proxy the Mac is set to
@@ -81,10 +84,51 @@ def find_splash() -> Optional[str]:
 
 
 class StartFailed(HTTPException):
-    """Splash ended while starting; short_memory = it said it hadn't enough free memory."""
+    """Splash ended while starting; short_memory = it said it hadn't enough free memory. That one answers 507 (no
+    room, ai-serve's own code for it): the gateway doesn't try again at once -- a retry repeats a long start."""
     def __init__(self, detail: str, short_memory: bool):
-        super().__init__(status_code=503, detail=detail)
+        super().__init__(status_code=507 if short_memory else 503, detail=detail)
         self.short_memory = short_memory
+
+
+def free_memory() -> int:
+    return int(psutil.virtual_memory().available)
+
+
+def load_needs() -> Dict[str, List[int]]:
+    try:
+        raw = json.loads(NEEDS.read_text(encoding="utf-8"))
+        return {k: [int(x) for x in v] for k, v in raw.items() if isinstance(v, list)}
+    except (OSError, ValueError, TypeError, AttributeError):
+        return {}
+
+
+def need_for(m: Dict[str, Any]) -> Optional[int]:
+    """What a start of this model needs free: learned from its earlier starts, else memory_gb, else unknown."""
+    learned = rules.need_of(load_needs().get(m["id"], []))
+    if learned:
+        return learned
+    return int(m["memory_gb"] * 1024 ** 3) if m.get("memory_gb") else None
+
+
+def note_need(m: Dict[str, Any], measured: int) -> None:
+    needs = load_needs()
+    needs[m["id"]] = rules.learn_need(needs.get(m["id"], []), measured)
+    try:
+        NEEDS.parent.mkdir(exist_ok=True)
+        NEEDS.write_text(json.dumps(needs), encoding="utf-8")
+    except OSError as e:
+        logger.warning(f"memory needs not saved: {e}")
+
+
+async def wait_for_memory(need: Optional[int], seconds: float) -> Optional[str]:
+    """None once enough is free (at once when the need isn't known), else the one line saying it isn't."""
+    deadline = time.monotonic() + seconds
+    while True:
+        short = rules.memory_short(free_memory(), need)
+        if short is None or time.monotonic() >= deadline:
+            return short
+        await asyncio.sleep(2.0)
 
 
 class Splash:
@@ -271,7 +315,11 @@ class Splash:
             if self.alive():
                 await self._kill()
             self.current = None
+            short = await wait_for_memory(need_for(m), MEMORY_WAIT_S)
+            if short:                    # clearly too little: say so now, not after loading the model for 40 s
+                raise StartFailed(short, True)
             for attempt in range(MEMORY_RETRIES + 1):
+                free_before = free_memory()
                 rid = await self._reserve(m)
                 try:
                     self._spawn(m)
@@ -281,15 +329,20 @@ class Splash:
                 await self._settle(rid, self.pid)
                 try:
                     await self._wait_ready()
+                    note_need(m, free_before - free_memory())
                     break
                 except StartFailed as e:
-                    # short of memory: what other programs hold changes (a test Mac's later starts mostly worked)
+                    # short of memory: tried again only once more is free than when it gave up (a test Mac's later
+                    # starts mostly worked once another program had let go) -- never after a fixed pause alone
                     if not e.short_memory or attempt == MEMORY_RETRIES:
                         raise
-                    logger.info(f"Splash was short of memory; trying again in {MEMORY_RETRY_PAUSE_S:g} s "
-                                f"({attempt + 1} of {MEMORY_RETRIES})")
                     self.pid = self.proc = None
-                    await asyncio.sleep(MEMORY_RETRY_PAUSE_S)
+                    at_failure = free_memory()
+                    if await wait_for_memory(at_failure + MEMORY_RISE, MEMORY_RETRY_PAUSE_S):
+                        logger.info("Splash was short of memory and no more got free -- not trying again")
+                        raise
+                    logger.info(f"Splash was short of memory; more is free now, trying again "
+                                f"({attempt + 1} of {MEMORY_RETRIES})")
             ok = True
         except HTTPException as e:
             self.error = str(e.detail)[:500]
@@ -367,6 +420,9 @@ class Splash:
             facts.append({"label": "Requests", "value": str(self.inflight)})
         if self.error and state == "stopped":
             facts.append({"label": "Last error", "value": self.error[:300]})
+        capped = rules.memory_cap_note(log_tail(200)) if m and m.get("memory_gb") else None
+        if capped:
+            facts.append({"label": "Memory", "value": capped})
         if not find_splash():
             facts.append({"label": "Setup", "value": "Splash isn't installed yet: ./setup.sh"})
         elif not models:

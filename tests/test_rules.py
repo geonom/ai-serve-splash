@@ -118,3 +118,29 @@ def test_start_failure_is_one_line():
     assert not short and d == "Splash stopped while starting (code 7): error: no such model X; its output: /plugin/logs"
     assert rules.start_failure("", None)[0] == "Splash stopped while starting (code None); its output: /plugin/logs"
     assert len(rules.start_failure("error " + "x" * 900, 1)[0]) < 300
+
+
+GIB = 1024 ** 3
+
+
+def test_a_clear_shortage_is_refused_before_loading():
+    """Splash finds out it is short of memory only after loading the model (35-50 s, test Mac 2026-12-13). With a
+    need known -- learned from an earlier start, or memory_gb -- a clear shortage is told at once."""
+    assert rules.memory_short(available=20 * GIB, need=15 * GIB) is None
+    assert rules.memory_short(available=10 * GIB, need=None) is None              # nothing known: Splash decides
+    msg = rules.memory_short(available=12 * GIB, need=15 * GIB)
+    assert "15.0 GB" in msg and "12.0 GB" in msg and "close" in msg and "\n" not in msg
+
+
+def test_the_need_is_learned_from_starts():
+    assert rules.learn_need([], 15 * GIB) == [15 * GIB]
+    got = rules.learn_need([14 * GIB, 15 * GIB, 16 * GIB], 15 * GIB)
+    assert got == [15 * GIB, 16 * GIB, 15 * GIB]                                   # the last three
+    assert rules.need_of(got) == 16 * GIB and rules.need_of([]) is None
+    assert rules.learn_need([15 * GIB], 200 * 1024 ** 2) == [15 * GIB]           # too small to be a start: ignored
+
+
+def test_splash_capping_memory_gb_is_noticed():
+    log = "planning ...\nwarning: --max-memory 18G would exceed the most it can set on this Mac; using 16.8G\nready"
+    assert "capped" in rules.memory_cap_note(log) and "16.8G" in rules.memory_cap_note(log)
+    assert rules.memory_cap_note("all fine") is None

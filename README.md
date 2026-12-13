@@ -95,8 +95,9 @@ Environment variables (e.g. in the manifest's `env`):
 | `SPLASH_KEEP_ALIVE` | `600` | Seconds without a request until Splash is stopped; `0` = never. |
 | `SPLASH_START_TIMEOUT` | `3600` | Seconds a start may take (the first one downloads the model). |
 | `SPLASH_SWITCH_TIMEOUT` | `600` | Seconds a model swap waits for running requests. |
-| `SPLASH_MEMORY_RETRIES` | `2` | More starts when Splash is short of memory. |
-| `SPLASH_MEMORY_RETRY_PAUSE` | `15` | Seconds between them. |
+| `SPLASH_MEMORY_RETRIES` | `2` | More starts when Splash was short of memory (each only once more is free). |
+| `SPLASH_MEMORY_RETRY_PAUSE` | `30` | Seconds such a retry waits at most for memory to get free. |
+| `SPLASH_MEMORY_WAIT` | `20` | Seconds a start waits for a clear shortage to clear before it answers 507. |
 | `SPLASH_INTERNAL_PORT` | `8096` | The port Splash listens on behind the plugin. |
 | `SPLASH_BIN` | from `PATH` | The Splash CLI, if it isn't on `PATH` or in Homebrew's folder. |
 | `SPLASH_PLUGIN_MODELS` | `models.json` | Another path for the model list. |
@@ -116,23 +117,37 @@ Environment variables (e.g. in the manifest's `env`):
 ## Memory
 
 Splash plans its memory when it starts and refuses to start when too little is free ("not enough free memory to
-start"). The plugin then tries twice more, 15 s apart, and otherwise answers with that reason in one line; Splash's own
-output is in `logs/splash.log`.
+start") -- but only after loading the model, which took 35 to 50 s each time on the test Mac. So the plugin:
+
+- **learns** what each model's start took (free memory before the start minus once it is ready; `logs/memory.json`)
+  and, when clearly less is free than that (or than `memory_gb`), waits up to 20 s for it and otherwise answers at
+  once, in one line, how much is needed and how much is free -- without starting Splash;
+- after a start Splash refused for memory, **tries again only once more memory is free** (512 MB more within 30 s),
+  at most twice;
+- answers a shortage with **507** (no room, ai-serve's own code for it): ai-serve's gateway doesn't try such a request
+  again at once (ai-serve after v0.4.0; v0.4.0 and older retried, so one request could mean up to 12 starts).
+
+Splash's own output is in `logs/splash.log`.
 
 What we saw on a MacBook Pro M5 Pro with 24 GB and `splash-qwen3.6-35b-a3b` (macOS 26.7.3, Splash 1.8.1):
 
-- Splash needs at least 14,581 MiB for this model. Its most on this Mac is 16.8 GiB (the Mac's recommended GPU
-  working set less 1 GiB): a larger `memory_gb` is capped there by Splash, so `"memory_gb": 18` worked like none.
+- Splash needs at least 14,581 MiB for this model and wants 2 GB more left for macOS, so about 4 to 5 GB remain for
+  everything else. The refused starts lacked only 300 to 700 MB each.
+- Its most on this Mac is 16.8 GiB (the Mac's recommended GPU working set less 1 GiB): a larger `memory_gb` is capped
+  there by Splash, so `"memory_gb": 18` worked like none (the plugin's status says when Splash capped it).
   `"memory_gb": 15` was kept. A useful value on 24 GB is therefore between about 15 and 16.
 - `memory_gb` makes ai-serve free room first: for 18 GB it unloaded ComfyUI. It doesn't help against programs outside
   ai-serve.
-- Starts failed again and again while a macOS service, `PerfPowerServicesSignpostReader`, held 22 GB (a leak; swap
-  15.4 of 16 GB). After it was ended, 3 of 3 starts worked at the first try in 6 to 14 s, with a Docker VM (8.2 GB)
-  still running.
+- Programs that held the memory: a Docker VM (8.2 GB), Firefox (about 4 GB), a game (3 GB), and a macOS service,
+  `PerfPowerServicesSignpostReader`, that leaked to 22 GB (swap 15.4 of 16 GB). With that service ended and Docker
+  quit, starts worked at the first try in 6 to 14 s; only the very first start right after quitting Docker failed
+  once more, before macOS had let go of the memory.
+- `"args": ["--max-context", "64K"]` started at the first try 3 of 3 times, but there was enough memory anyway; the
+  saving (about 2 GB by Splash's plan) isn't measured yet.
 
-When Splash is short of memory: open Activity Monitor, sort by memory and close what you don't need (a Docker VM is a
-common one). If `PerfPowerServicesSignpostReader` is near the top, `sudo killall PerfPowerServicesSignpostReader` or a
-restart ends it.
+When Splash is short of memory: open Activity Monitor, sort by memory and close what you don't need -- a Docker VM, a
+browser with many tabs, a game. If `PerfPowerServicesSignpostReader` is near the top (seen on macOS 26.7.3),
+`sudo killall PerfPowerServicesSignpostReader` or a restart ends it.
 
 ## Limits
 

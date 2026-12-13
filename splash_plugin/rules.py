@@ -214,6 +214,44 @@ def start_failure(tail: str, code: Optional[int]) -> Tuple[str, bool]:
             + "; its output: /plugin/logs", False)
 
 
+GIB = 1024 ** 3
+MIN_LEARNED = GIB            # a drop smaller than this isn't a model's start (something else freed memory meanwhile)
+LEARN_KEEP = 3
+
+
+def _gb(b: float) -> str:
+    return f"{b / GIB:.1f} GB"
+
+
+def memory_short(available: int, need: Optional[int]) -> Optional[str]:
+    """One line when the Mac clearly hasn't the memory a model needs (less free than it took last time), else None.
+    Close calls are left to Splash, which plans its own memory."""
+    if not need or available >= need:
+        return None
+    return (f"Splash couldn't start: it needs about {_gb(need)} free, {_gb(available)} are -- other programs hold the "
+            "rest; close some (Activity Monitor, sorted by memory) and try again")
+
+
+def learn_need(seen: List[int], measured: int) -> List[int]:
+    """The memory a start took (free before minus free once ready), the last LEARN_KEEP kept."""
+    if measured < MIN_LEARNED:
+        return list(seen)
+    return (list(seen) + [int(measured)])[-LEARN_KEEP:]
+
+
+def need_of(seen: List[int]) -> Optional[int]:
+    return max(seen) if seen else None
+
+
+_CAPPED = re.compile(r"exceed the most it can set[^\n]*", re.IGNORECASE)
+
+
+def memory_cap_note(log: str) -> Optional[str]:
+    """Splash's line when it lowered --max-memory (memory_gb) to the most this Mac allows."""
+    m = _CAPPED.search(log or "")
+    return f"Splash capped memory_gb: {m.group(0)[:160]}" if m else None
+
+
 def state_of(alive: bool, ready: bool, starting: bool) -> str:
     if starting:
         return "loading"

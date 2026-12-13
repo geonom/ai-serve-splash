@@ -9,6 +9,9 @@ import pytest
 from fastapi.testclient import TestClient
 
 
+GIB = 1024 ** 3
+
+
 def gone(pid):
     for _ in range(20):
         try:
@@ -115,24 +118,57 @@ def test_a_splash_that_cant_start(plugin, monkeypatch):
 
 def test_short_memory_is_named_and_tried_again(plugin, monkeypatch, tmp_path):
     """Splash refuses to start while other programs hold the memory; a later start often works (test Mac 2026-12-13).
-    The plugin tries again itself, and says plainly what it is when it gives up -- without Splash's memory plan in the
-    client's error text (a gateway retry put that text in front of the model)."""
+    The plugin tries again only once more memory is free, answers 507 (no room: the gateway doesn't retry at once)
+    and says plainly what it is -- without Splash's memory plan in the client's error text."""
     left = tmp_path / "left"
-    monkeypatch.setattr(plugin, "MEMORY_RETRY_PAUSE_S", 0.1)
+    free = {"now": 30 * GIB}
+    monkeypatch.setattr(plugin, "free_memory", lambda: free["now"])
+    monkeypatch.setattr(plugin, "MEMORY_RETRY_PAUSE_S", 0.5)
     monkeypatch.setenv("FAKE_SPLASH_MEMORY_FILE", str(left))
+
+    real_wait = plugin.wait_for_memory
+
+    async def frees_up(need, seconds):              # another program lets go while the plugin waits
+        free["now"] += GIB
+        return await real_wait(need, seconds)
+    monkeypatch.setattr(plugin, "wait_for_memory", frees_up)
     left.write_text("2")
     with client(plugin) as c:
         r = c.post("/v1/chat/completions", json={"model": "splash-a", "messages": []})
         assert r.status_code == 200, r.text
-        left.write_text("9")
+        assert left.read_text() == "0"
         c.post("/plugin/release", json={"force": True})
+        monkeypatch.setattr(plugin, "wait_for_memory", real_wait)      # now nothing gets free
+        left.write_text("9")
         r = c.post("/v1/chat/completions", json={"model": "splash-a", "messages": []})
         st = c.get("/plugin/status").json()
     detail = r.json()["detail"]
-    assert r.status_code == 503 and "not enough free memory" in detail and "close" in detail
+    assert r.status_code == 507 and "not enough free memory" in detail and "close" in detail
     assert "memory plan" not in detail and "\n" not in detail
-    assert left.read_text() == str(9 - 1 - plugin.MEMORY_RETRIES)
+    assert left.read_text() == "8"                 # one start, no retry: nothing more got free
     assert any(f["label"] == "Last error" and "not enough free memory" in f["value"] for f in st["facts"])
+
+
+def test_a_clear_shortage_is_told_before_loading(plugin, monkeypatch):
+    """With a need known (learned from an earlier start, or memory_gb), too little free memory is told at once --
+    Splash itself finds out only after loading the model (35-50 s on the test Mac)."""
+    free = {"now": 30 * GIB}
+    monkeypatch.setattr(plugin, "free_memory", lambda: free["now"])
+    monkeypatch.setattr(plugin, "MEMORY_WAIT_S", 0.1)
+    plugin.note_need({"id": "splash-a"}, 16 * GIB)
+    free["now"] = 10 * GIB
+    with client(plugin) as c:
+        r = c.post("/v1/chat/completions", json={"model": "splash-a", "messages": []})
+    assert r.status_code == 507 and "16.0 GB" in r.json()["detail"] and "10.0 GB" in r.json()["detail"]
+    assert plugin.SPLASH_SERVER.pid is None                            # never started
+
+
+def test_what_a_start_took_is_learned(plugin, monkeypatch):
+    # 30 GB free before Splash runs, 14 GB once it does
+    monkeypatch.setattr(plugin, "free_memory", lambda: 14 * GIB if plugin.SPLASH_SERVER.pid else 30 * GIB)
+    with client(plugin) as c:
+        assert c.post("/v1/chat/completions", json={"model": "splash-a", "messages": []}).status_code == 200
+    assert plugin.load_needs() == {"splash-a": [16 * GIB]}
 
 
 def test_no_splash_cli_and_no_models(plugin, monkeypatch, tmp_path):

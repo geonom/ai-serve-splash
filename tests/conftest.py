@@ -46,6 +46,7 @@ def plugin(tmp_path, monkeypatch, fake_bin):
     monkeypatch.setattr(plugin, "SPLASH", f"http://127.0.0.1:{port}")
     monkeypatch.setattr(plugin, "LOG", tmp_path / "logs" / "splash.log")
     monkeypatch.setattr(plugin, "PIDFILE", tmp_path / "logs" / "splash.pid")
+    monkeypatch.setattr(plugin, "NEEDS", tmp_path / "logs" / "memory.json")
     monkeypatch.setattr(plugin, "START_TIMEOUT_S", 20)
     monkeypatch.setattr(plugin, "SWITCH_TIMEOUT_S", 3)
     monkeypatch.setattr(plugin, "ASK_GATEWAY", False)
