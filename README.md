@@ -56,6 +56,18 @@ model it picks the variant meant for the most memory the Mac has. On a Mac with 
 
 Splash's list starts at 24 GB, so on a Mac with less memory `models.json` stays empty; add a model by hand there.
 
+Measured on a MacBook Pro M5 Pro with 24 GB, `splash-qwen3.6-35b-a3b` (UD-Q2_K_XL), through ai-serve, prompts not
+in Splash's prompt cache, at most 150 tokens of answer:
+
+| Prompt | Reading it | Reading speed | Answer speed |
+|---|---|---|---|
+| 2,453 tokens | 0.7 s | 3,471 tokens/s | 114 tokens/s |
+| 9,200 tokens | 2.6 s | 3,535 tokens/s | 107 tokens/s |
+| 34,132 tokens | 12.3 s | 2,787 tokens/s | 102 tokens/s |
+
+A free-text answer of 686 tokens came at 124 tokens/s (Splash's draft guessed 25 % of the tokens); a short answer
+whose tokens the draft guessed almost all ran at 344 tokens/s. The start of the downloaded model took about 26 s.
+
 `models.json` is read again for every request and can be edited at any time:
 
 ```json
