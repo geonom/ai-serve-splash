@@ -125,7 +125,7 @@ class Splash:
         if "serve" not in cmd or str(INTERNAL_PORT) not in cmd or rec.get("model") not in cmd:
             return
         started = {"id": str(rec.get("id") or "splash"), "model": rec.get("model"), "args": rec.get("args") or [],
-                   "label": str(rec.get("id") or "splash"), "aliases": []}
+                   "label": str(rec.get("id") or "splash"), "aliases": [], "memory_gb": rec.get("memory_gb")}
         listed = next((x for x in models if x["id"] == started["id"]), None)
         self.pid = p.pid
         # as listed now if the list still says the same; else as started (a request for the listed one swaps it)
@@ -154,7 +154,8 @@ class Splash:
             except OSError as e:
                 raise HTTPException(status_code=503, detail=f"Splash didn't start: {e}")
         self.pid = self.proc.pid
-        PIDFILE.write_text(json.dumps({"pid": self.pid, "id": m["id"], "model": m["model"], "args": m["args"]}),
+        PIDFILE.write_text(json.dumps({"pid": self.pid, "id": m["id"], "model": m["model"], "args": m["args"],
+                                       "memory_gb": m.get("memory_gb")}),
                            encoding="utf-8")
         logger.info(f"started Splash (pid {self.pid}) for {m['model']} on 127.0.0.1:{INTERNAL_PORT}")
 

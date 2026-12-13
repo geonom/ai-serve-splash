@@ -84,7 +84,7 @@ whose tokens the draft guessed almost all ran at 344 tokens/s. The start of the 
 | `label`, `aliases` | Shown name; further names a request may use. |
 | `context_length`, `thinking`, `vision` | For ai-serve's catalog. |
 | `args` | More options for `splash serve`, e.g. `["--max-context", "100K"]` or `["--language-only"]`. |
-| `memory_gb` | Optional: the memory to ask ai-serve's GPU manager for before starting. Without it the plugin doesn't ask, and Splash plans its memory by itself. |
+| `memory_gb` | Optional: the memory to ask ai-serve's GPU manager for before starting, and the most Splash may take (`--max-memory <N>G`, unless `args` name their own). Without it the plugin doesn't ask, and Splash takes up to 9/10 of the Mac's memory. |
 
 ## Settings
 
@@ -115,8 +115,9 @@ Environment variables (e.g. in the manifest's `env`):
 
 - Splash plans its memory at start. On a Mac with 24 GB, other programs (other ai-serve models included) can leave too
   little: in the first run on such a Mac, Splash stopped once right after the download and started on the next try,
-  warning about memory pressure. With `memory_gb` set for a model, the plugin asks ai-serve to make that much room
-  first (unloading its idle models); this has not been tried on a Mac yet.
+  warning about memory pressure. Splash takes up to 9/10 of the memory unless `--max-memory` caps it; then it plans
+  smaller and leaves other programs room. `memory_gb` sets both that cap and the room the plugin asks ai-serve for
+  first (unloading its idle models); neither has been tried on a Mac yet.
 
 - No embeddings or rerank: Splash's documentation names no endpoints for them.
 - After the plugin restarts, it takes over the Splash it started before (by the process id it noted). A Splash

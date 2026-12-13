@@ -152,12 +152,18 @@ def pick(models: List[Dict[str, Any]], name: Optional[str], current: Optional[st
 
 def same(a: Optional[Dict[str, Any]], b: Optional[Dict[str, Any]]) -> bool:
     """Does a server started for `a` serve `b` as it is configured now (a changed model or args = restart)?"""
-    return bool(a and b and a["id"] == b["id"] and a["model"] == b["model"] and a["args"] == b["args"])
+    return bool(a and b and a["id"] == b["id"] and a["model"] == b["model"] and a["args"] == b["args"]
+                and a.get("memory_gb") == b.get("memory_gb"))
 
 
 def command(exe: str, m: Dict[str, Any], port: int) -> List[str]:
-    """`splash serve` for one model on loopback, never with a key (the plugin is the only client)."""
-    return [exe, "serve", "--model", m["model"], "--host", "127.0.0.1", "--port", str(port)] + list(m["args"])
+    """`splash serve` for one model on loopback, never with a key (the plugin is the only client). With memory_gb,
+    Splash's Metal budget is capped to it (`--max-memory`; without it Splash takes up to 9/10 of the Mac's memory),
+    unless args name their own."""
+    args = list(m["args"])
+    if m.get("memory_gb") and not any(a.split("=", 1)[0] == "--max-memory" for a in args):
+        args += ["--max-memory", f"{max(1, int(m['memory_gb']))}G"]
+    return [exe, "serve", "--model", m["model"], "--host", "127.0.0.1", "--port", str(port)] + args
 
 
 def _thinking_said(path: str, body: Dict[str, Any]) -> bool:

@@ -78,6 +78,18 @@ def test_command_and_same():
     assert rules.same(m, dict(m)) and not rules.same(m, {**m, "args": []}) and not rules.same(None, m)
 
 
+def test_memory_gb_caps_splash_too():
+    """What the plugin asks ai-serve for is what Splash may take (`--max-memory`, docs/server.md "Memory and context");
+    an own --max-memory in args wins."""
+    [m] = rules.parse_models({"models": [{**A, "memory_gb": 18.7}]})
+    assert rules.command("/b/splash", m, 8096)[-2:] == ["--max-memory", "18G"]
+    [m] = rules.parse_models({"models": [{**A, "memory_gb": 18, "args": ["--max-memory", "16G"]}]})
+    assert rules.command("/b/splash", m, 8096).count("--max-memory") == 1
+    [m] = rules.parse_models({"models": [{**A, "memory_gb": 18, "args": ["--max-memory=16G"]}]})
+    assert "--max-memory" not in rules.command("/b/splash", m, 8096)
+    assert not rules.same(m, {**m, "memory_gb": 12})
+
+
 @pytest.mark.parametrize("path,body,want", [
     ("chat/completions", {}, {"enable_thinking": False}),
     ("chat/completions", {"thinking": False}, {"enable_thinking": False}),
