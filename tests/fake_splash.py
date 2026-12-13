@@ -3,6 +3,7 @@ POST under /v1/ with what it received (path, body, the model it serves), as JSON
 FAKE_SPLASH_FAIL=1: exits at once with a line of output, as a Splash that can't load would."""
 import json
 import os
+import socketserver
 import sys
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -51,4 +52,11 @@ class H(BaseHTTPRequestHandler):
             self._send(200, echo)
 
 
-ThreadingHTTPServer((opt["--host"], int(opt["--port"])), H).serve_forever()
+class Server(ThreadingHTTPServer):
+    def server_bind(self):
+        # HTTPServer.server_bind asks socket.getfqdn(), a name lookup that can hang on macOS (GitHub's runner)
+        socketserver.TCPServer.server_bind(self)
+        self.server_name, self.server_port = self.server_address[:2]
+
+
+Server((opt["--host"], int(opt["--port"])), H).serve_forever()
