@@ -108,8 +108,31 @@ def test_a_splash_that_cant_start(plugin, monkeypatch):
         st = c.get("/plugin/status").json()
         logs = c.get("/plugin/logs?tail=5").json()["logs"]
     assert r.status_code == 503 and "no such model org/A-GGUF:Q4" in r.json()["detail"]
+    assert "\n" not in r.json()["detail"]          # one line for the client; the whole output is in /plugin/logs
     assert st["state"] == "stopped" and any(f["label"] == "Last error" for f in st["facts"])
     assert "no such model" in logs
+
+
+def test_short_memory_is_named_and_tried_again(plugin, monkeypatch, tmp_path):
+    """Splash refuses to start while other programs hold the memory; a later start often works (test Mac 2026-12-13).
+    The plugin tries again itself, and says plainly what it is when it gives up -- without Splash's memory plan in the
+    client's error text (a gateway retry put that text in front of the model)."""
+    left = tmp_path / "left"
+    monkeypatch.setattr(plugin, "MEMORY_RETRY_PAUSE_S", 0.1)
+    monkeypatch.setenv("FAKE_SPLASH_MEMORY_FILE", str(left))
+    left.write_text("2")
+    with client(plugin) as c:
+        r = c.post("/v1/chat/completions", json={"model": "splash-a", "messages": []})
+        assert r.status_code == 200, r.text
+        left.write_text("9")
+        c.post("/plugin/release", json={"force": True})
+        r = c.post("/v1/chat/completions", json={"model": "splash-a", "messages": []})
+        st = c.get("/plugin/status").json()
+    detail = r.json()["detail"]
+    assert r.status_code == 503 and "not enough free memory" in detail and "close" in detail
+    assert "memory plan" not in detail and "\n" not in detail
+    assert left.read_text() == str(9 - 1 - plugin.MEMORY_RETRIES)
+    assert any(f["label"] == "Last error" and "not enough free memory" in f["value"] for f in st["facts"])
 
 
 def test_no_splash_cli_and_no_models(plugin, monkeypatch, tmp_path):

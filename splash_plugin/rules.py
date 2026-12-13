@@ -197,6 +197,23 @@ def upstream_payload(path: str, body: Dict[str, Any], m: Dict[str, Any]) -> Dict
     return out
 
 
+SHORT_MEMORY = "not enough free memory"
+
+
+def start_failure(tail: str, code: Optional[int]) -> Tuple[str, bool]:
+    """Splash ended while starting: (one line for the client, was it short of memory?). Splash's output (its memory
+    plan alone runs to a dozen lines) stays in /plugin/logs: a client shows this text, and a gateway that retries may
+    hand it to the model."""
+    lines = [ln.strip() for ln in (tail or "").splitlines() if ln.strip() and not ln.startswith("=== ")]
+    if any(SHORT_MEMORY in ln for ln in lines):
+        return ("Splash couldn't start: not enough free memory -- other programs hold it; close some (Activity "
+                "Monitor, sorted by memory) and try again", True)
+    last = next((ln for ln in reversed(lines) if "error" in ln.lower()), lines[-1] if lines else "")
+    last = (last[:200] + "...") if len(last) > 200 else last
+    return (f"Splash stopped while starting (code {code})" + (f": {last}" if last else "")
+            + "; its output: /plugin/logs", False)
+
+
 def state_of(alive: bool, ready: bool, starting: bool) -> str:
     if starting:
         return "loading"

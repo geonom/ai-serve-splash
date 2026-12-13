@@ -108,3 +108,13 @@ def test_payload_thinking(path, body, want):
     assert out.get("chat_template_kwargs") == want
     if path != "messages":
         assert "thinking" not in out or isinstance(out["thinking"], dict)
+
+
+def test_start_failure_is_one_line():
+    plan = "\n".join(f"memory plan line {i}" for i in range(12))
+    d, short = rules.start_failure(f"=== 2026 splash serve\n{plan}\nerror: not enough free memory to start (x)", 1)
+    assert short and "close some" in d and "\n" not in d and "plan" not in d
+    d, short = rules.start_failure(f"{plan}\nerror: no such model X\n  at load\n", 7)
+    assert not short and d == "Splash stopped while starting (code 7): error: no such model X; its output: /plugin/logs"
+    assert rules.start_failure("", None)[0] == "Splash stopped while starting (code None); its output: /plugin/logs"
+    assert len(rules.start_failure("error " + "x" * 900, 1)[0]) < 300

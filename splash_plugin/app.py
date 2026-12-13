@@ -41,6 +41,8 @@ def _num(name: str, default: float) -> float:
 INTERNAL_PORT = int(_num("SPLASH_INTERNAL_PORT", 8096))
 START_TIMEOUT_S = _num("SPLASH_START_TIMEOUT", 3600)       # the first start of a model downloads it
 SWITCH_TIMEOUT_S = _num("SPLASH_SWITCH_TIMEOUT", 600)      # how long a swap waits for the requests in flight
+MEMORY_RETRIES = int(_num("SPLASH_MEMORY_RETRIES", 2))      # more starts when Splash is short of memory
+MEMORY_RETRY_PAUSE_S = _num("SPLASH_MEMORY_RETRY_PAUSE", 15)
 KEEP_ALIVE_S = _num("SPLASH_KEEP_ALIVE", 600)              # 0 = never stop for idleness
 ASK_GATEWAY = os.environ.get("SPLASH_ASK_GATEWAY", "1") != "0"
 GATEWAY = os.environ.get("AI_SERVE_URL", "http://127.0.0.1:8030").rstrip("/")
@@ -76,6 +78,13 @@ def find_splash() -> Optional[str]:
         return own if os.path.isfile(own) and os.access(own, os.X_OK) else None
     path = os.pathsep.join([os.environ.get("PATH", ""), "/opt/homebrew/bin", "/usr/local/bin"])
     return shutil.which("splash", path=path)
+
+
+class StartFailed(HTTPException):
+    """Splash ended while starting; short_memory = it said it hadn't enough free memory."""
+    def __init__(self, detail: str, short_memory: bool):
+        super().__init__(status_code=503, detail=detail)
+        self.short_memory = short_memory
 
 
 class Splash:
@@ -164,13 +173,16 @@ class Splash:
         while time.monotonic() < deadline:
             if not self.alive():
                 code = self.proc.returncode if self.proc is not None else None
-                raise HTTPException(status_code=503, detail=f"Splash stopped while starting (code {code}); its last "
-                                                            f"lines:\n{log_tail(15)}")
+                tail = log_tail(40)
+                logger.warning(f"Splash stopped while starting (code {code}); its last lines:\n{tail}")
+                detail, short = rules.start_failure(tail, code)
+                raise StartFailed(detail, short)
             if await self.ready_now():
                 return
             await asyncio.sleep(1.0)
+        logger.warning(f"Splash wasn't ready after {int(START_TIMEOUT_S)} s; its last lines:\n{log_tail(40)}")
         raise HTTPException(status_code=504, detail=f"Splash wasn't ready after {int(START_TIMEOUT_S)} s (the first "
-                                                    f"start of a model downloads it); its last lines:\n{log_tail(15)}")
+                                                    "start of a model downloads it); its output: /plugin/logs")
 
     async def _kill(self) -> None:
         """Ends the Splash server and what it started (its own session: started with start_new_session)."""
@@ -259,14 +271,25 @@ class Splash:
             if self.alive():
                 await self._kill()
             self.current = None
-            rid = await self._reserve(m)
-            try:
-                self._spawn(m)
-            except HTTPException:
-                await self._settle(rid, None)
-                raise
-            await self._settle(rid, self.pid)
-            await self._wait_ready()
+            for attempt in range(MEMORY_RETRIES + 1):
+                rid = await self._reserve(m)
+                try:
+                    self._spawn(m)
+                except HTTPException:
+                    await self._settle(rid, None)
+                    raise
+                await self._settle(rid, self.pid)
+                try:
+                    await self._wait_ready()
+                    break
+                except StartFailed as e:
+                    # short of memory: what other programs hold changes (a test Mac's later starts mostly worked)
+                    if not e.short_memory or attempt == MEMORY_RETRIES:
+                        raise
+                    logger.info(f"Splash was short of memory; trying again in {MEMORY_RETRY_PAUSE_S:g} s "
+                                f"({attempt + 1} of {MEMORY_RETRIES})")
+                    self.pid = self.proc = None
+                    await asyncio.sleep(MEMORY_RETRY_PAUSE_S)
             ok = True
         except HTTPException as e:
             self.error = str(e.detail)[:500]

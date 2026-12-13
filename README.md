@@ -84,7 +84,7 @@ whose tokens the draft guessed almost all ran at 344 tokens/s. The start of the 
 | `label`, `aliases` | Shown name; further names a request may use. |
 | `context_length`, `thinking`, `vision` | For ai-serve's catalog. |
 | `args` | More options for `splash serve`, e.g. `["--max-context", "100K"]` or `["--language-only"]`. |
-| `memory_gb` | Optional: the memory to ask ai-serve's GPU manager for before starting, and the most Splash may take (`--max-memory <N>G`, unless `args` name their own). Without it the plugin doesn't ask, and Splash takes up to 9/10 of the Mac's memory. |
+| `memory_gb` | Optional: the memory to ask ai-serve's GPU manager for before starting, and the most Splash may take (`--max-memory <N>G`, unless `args` name their own). Without it the plugin doesn't ask, and Splash takes up to 9/10 of the Mac's memory. See *Memory*. |
 
 ## Settings
 
@@ -95,6 +95,8 @@ Environment variables (e.g. in the manifest's `env`):
 | `SPLASH_KEEP_ALIVE` | `600` | Seconds without a request until Splash is stopped; `0` = never. |
 | `SPLASH_START_TIMEOUT` | `3600` | Seconds a start may take (the first one downloads the model). |
 | `SPLASH_SWITCH_TIMEOUT` | `600` | Seconds a model swap waits for running requests. |
+| `SPLASH_MEMORY_RETRIES` | `2` | More starts when Splash is short of memory. |
+| `SPLASH_MEMORY_RETRY_PAUSE` | `15` | Seconds between them. |
 | `SPLASH_INTERNAL_PORT` | `8096` | The port Splash listens on behind the plugin. |
 | `SPLASH_BIN` | from `PATH` | The Splash CLI, if it isn't on `PATH` or in Homebrew's folder. |
 | `SPLASH_PLUGIN_MODELS` | `models.json` | Another path for the model list. |
@@ -111,13 +113,28 @@ Environment variables (e.g. in the manifest's `env`):
 | `POST /plugin/release` | Stops Splash; 409 while requests run, unless `force` |
 | `GET /plugin/logs?tail=N` | Splash's output (`logs/splash.log`; once it passes 5 MB -- a download's progress lines can -- the next start moves it to `logs/splash.log.1`) |
 
-## Limits
+## Memory
 
-- Splash plans its memory at start. On a Mac with 24 GB, other programs (other ai-serve models included) can leave too
-  little: in the first run on such a Mac, Splash stopped once right after the download and started on the next try,
-  warning about memory pressure. Splash takes up to 9/10 of the memory unless `--max-memory` caps it; then it plans
-  smaller and leaves other programs room. `memory_gb` sets both that cap and the room the plugin asks ai-serve for
-  first (unloading its idle models); neither has been tried on a Mac yet.
+Splash plans its memory when it starts and refuses to start when too little is free ("not enough free memory to
+start"). The plugin then tries twice more, 15 s apart, and otherwise answers with that reason in one line; Splash's own
+output is in `logs/splash.log`.
+
+What we saw on a MacBook Pro M5 Pro with 24 GB and `splash-qwen3.6-35b-a3b` (macOS 26.7.3, Splash 1.8.1):
+
+- Splash needs at least 14,581 MiB for this model. Its most on this Mac is 16.8 GiB (the Mac's recommended GPU
+  working set less 1 GiB): a larger `memory_gb` is capped there by Splash, so `"memory_gb": 18` worked like none.
+  `"memory_gb": 15` was kept. A useful value on 24 GB is therefore between about 15 and 16.
+- `memory_gb` makes ai-serve free room first: for 18 GB it unloaded ComfyUI. It doesn't help against programs outside
+  ai-serve.
+- Starts failed again and again while a macOS service, `PerfPowerServicesSignpostReader`, held 22 GB (a leak; swap
+  15.4 of 16 GB). After it was ended, 3 of 3 starts worked at the first try in 6 to 14 s, with a Docker VM (8.2 GB)
+  still running.
+
+When Splash is short of memory: open Activity Monitor, sort by memory and close what you don't need (a Docker VM is a
+common one). If `PerfPowerServicesSignpostReader` is near the top, `sudo killall PerfPowerServicesSignpostReader` or a
+restart ends it.
+
+## Limits
 
 - No embeddings or rerank: Splash's documentation names no endpoints for them.
 - After the plugin restarts, it takes over the Splash it started before (by the process id it noted). A Splash
