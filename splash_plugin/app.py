@@ -48,6 +48,8 @@ LOG = HERE / "logs" / "splash.log"
 PIDFILE = HERE / "logs" / "splash.pid"
 MAX_LOG = 5 * 1024 * 1024
 SPLASH = f"http://127.0.0.1:{INTERNAL_PORT}"
+# Every call of this plugin goes to this computer (Splash, ai-serve): never through a proxy the Mac is set to
+# (httpx otherwise reads macOS's system proxy settings, as urllib does)
 
 
 def models_file() -> Path:
@@ -106,7 +108,7 @@ class Splash:
     @staticmethod
     async def ready_now() -> bool:
         try:
-            async with httpx.AsyncClient(timeout=5.0) as c:
+            async with httpx.AsyncClient(timeout=5.0, trust_env=False) as c:
                 return (await c.get(f"{SPLASH}/ready")).status_code == 200
         except httpx.HTTPError:
             return False
@@ -204,7 +206,7 @@ class Splash:
         if not ASK_GATEWAY or not m.get("memory_gb"):
             return None
         try:
-            async with httpx.AsyncClient(timeout=120.0) as c:
+            async with httpx.AsyncClient(timeout=120.0, trust_env=False) as c:
                 r = await c.post(f"{GATEWAY}/api/coordination/gpu-preflight", json={
                     "purpose": f"splash {m['id']}"[:80], "gpu": 0, "need_mb": int(m["memory_gb"] * 1024),
                     "plugin": "splash"})
@@ -222,7 +224,7 @@ class Splash:
         if not rid:
             return
         try:
-            async with httpx.AsyncClient(timeout=10.0) as c:
+            async with httpx.AsyncClient(timeout=10.0, trust_env=False) as c:
                 if pid:
                     await c.post(f"{GATEWAY}/api/coordination/reservations/{rid}/confirm", json={"pid": pid})
                 else:
@@ -455,7 +457,7 @@ async def forward(path: str, request: Request):
         async with SPLASH_SERVER.cond:
             SPLASH_SERVER._begin()
     headers = {k: v for k, v in request.headers.items() if k.lower() in _FORWARD_HEADERS}
-    client = httpx.AsyncClient(timeout=httpx.Timeout(START_TIMEOUT_S, connect=10.0))
+    client = httpx.AsyncClient(timeout=httpx.Timeout(START_TIMEOUT_S, connect=10.0), trust_env=False)
     try:
         req = client.build_request(request.method, f"{SPLASH}/v1/{path}", params=request.query_params,
                                    headers=headers, content=body if request.method == "POST" else None)

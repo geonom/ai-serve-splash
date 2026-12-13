@@ -150,3 +150,13 @@ def test_setup_fetch_starts_and_stops_splash_once(plugin, fake_bin, tmp_path, mo
                             timeout_s=20, log_path=tmp_path / "fetch.log")
     assert code == 0
     assert setup_tool.fetch(plugin.models_path_for_test, "nope", str(fake_bin), plugin.INTERNAL_PORT) == 2
+
+
+def test_a_proxy_setting_doesnt_reach_the_local_calls(plugin, monkeypatch):
+    # a Mac set to a proxy (a company network): calls to Splash on 127.0.0.1 must not go through it
+    for k in ("HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy"):
+        monkeypatch.setenv(k, "http://127.0.0.1:9")
+    monkeypatch.delenv("NO_PROXY", raising=False)
+    monkeypatch.delenv("no_proxy", raising=False)
+    with client(plugin) as c:
+        assert c.post("/v1/chat/completions", json={"model": "splash-a", "messages": []}).status_code == 200

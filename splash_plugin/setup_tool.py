@@ -22,6 +22,10 @@ from typing import Optional
 from splash_plugin import rules
 
 
+# Splash runs on this computer: never ask it through a proxy the Mac is set to (urllib reads the system's settings)
+_LOCAL = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+
+
 def chip_ok(brand: str) -> Optional[bool]:
     """'Apple M3 Pro' -> True, 'Apple M2' -> False; None when the text names no Apple M chip."""
     m = re.search(r"\bApple M(\d+)\b", brand or "")
@@ -60,7 +64,7 @@ def fetch(models_path: Path, model_id: str, exe: str, port: int, timeout_s: floa
                 print(f"Splash stopped (code {proc.returncode}); see {log_path}", file=sys.stderr)
                 return 1
             try:
-                with urllib.request.urlopen(f"http://127.0.0.1:{port}/ready", timeout=5) as r:
+                with _LOCAL.open(f"http://127.0.0.1:{port}/ready", timeout=5) as r:
                     if r.status == 200:
                         print(f"{m['id']}: downloaded and ready once.")
                         return 0
