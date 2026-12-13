@@ -167,7 +167,7 @@ class Splash:
                 return
             await asyncio.sleep(1.0)
         raise HTTPException(status_code=504, detail=f"Splash wasn't ready after {int(START_TIMEOUT_S)} s (the first "
-                                                    "start of a model downloads it; see /plugin/logs)")
+                                                    f"start of a model downloads it); its last lines:\n{log_tail(15)}")
 
     async def _kill(self) -> None:
         """Ends the Splash server and what it started (its own session: started with start_new_session)."""
