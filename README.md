@@ -143,7 +143,7 @@ start") -- but only after loading the model, which took 35 to 50 s each time on 
 - after a start Splash refused for memory, tries again at once with less for the experts, or else only once more
   memory is free (512 MB more within 30 s), at most twice;
 - answers a shortage with **507** (no room, ai-serve's own code for it): ai-serve's gateway doesn't try such a request
-  again at once (ai-serve after v0.4.0; v0.4.0 and older retried, so one request could mean up to 12 starts);
+  again at once (ai-serve v0.4.1 and newer; v0.4.0 and older retried, so one request could mean up to 12 starts);
 - lists the model as loading (`loaded: false`) while it starts, also between its own tries.
 
 Splash's own output is in `logs/splash.log`.
