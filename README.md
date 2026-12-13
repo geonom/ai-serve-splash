@@ -36,7 +36,8 @@ Its `setup.sh` checks the Mac, makes the plugin's Python environment, installs t
 (`brew install incoai/tap/splash`) if it is missing, and writes `models.json`. It downloads no model.
 
 Splash downloads a model on its first start: 14 to 37 GB for the models below. The first request for a model waits
-for that download. To download one beforehand:
+for that download, and ai-serve gives up on a request after 30 minutes -- a slower download ends that request with an
+error (the download goes on). So download the model you want first:
 
 ```bash
 ./setup.sh --fetch splash-qwen4-35b-a3b
@@ -96,9 +97,14 @@ Environment variables (e.g. in the manifest's `env`):
 | `POST /plugin/load` | `{"model"}`: answers once Splash serves it |
 | `GET /plugin/status` | `busy`, `ready`, `state`, `workers`, `facts` |
 | `POST /plugin/release` | Stops Splash; 409 while requests run, unless `force` |
-| `GET /plugin/logs?tail=N` | Splash's output (`logs/splash.log`) |
+| `GET /plugin/logs?tail=N` | Splash's output (`logs/splash.log`; once it passes 5 MB -- a download's progress lines can -- the next start moves it to `logs/splash.log.1`) |
 
 ## Limits
+
+- Splash plans its memory at start. On a Mac with 24 GB, other programs (other ai-serve models included) can leave too
+  little: in the first run on such a Mac, Splash stopped once right after the download and started on the next try,
+  warning about memory pressure. With `memory_gb` set for a model, the plugin asks ai-serve to make that much room
+  first (unloading its idle models); this has not been tried on a Mac yet.
 
 - No embeddings or rerank: Splash's documentation names no endpoints for them.
 - After the plugin restarts, it takes over the Splash it started before (by the process id it noted). A Splash
