@@ -1,6 +1,7 @@
 """The plugin against a stand-in Splash (tests/fake_splash.py) on a free port, with its files in a temporary folder."""
 import json
 import os
+import shlex
 import socket
 import stat
 import sys
@@ -26,7 +27,7 @@ def free_port():
 @pytest.fixture
 def fake_bin(tmp_path):
     exe = tmp_path / "splash"
-    exe.write_text(f"#!/bin/sh\nexec {sys.executable} {ROOT / 'tests' / 'fake_splash.py'} \"$@\"\n")
+    exe.write_text(f"#!/bin/sh\nexec {shlex.quote(sys.executable)} {shlex.quote(str(ROOT / 'tests' / 'fake_splash.py'))} \"$@\"\n")
     exe.chmod(exe.stat().st_mode | stat.S_IEXEC)
     return exe
 
