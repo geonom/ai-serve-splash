@@ -133,13 +133,19 @@ Environment variables (e.g. in the manifest's `env`):
 Splash plans its memory when it starts and refuses to start when too little is free ("not enough free memory to
 start") -- but only after loading the model, which took 35 to 50 s each time on the test Mac. So the plugin:
 
-- **learns** what each model's start took (free memory before the start minus once it is ready; `logs/memory.json`);
+- **learns** what each model's start took (free memory before the start minus once it is ready; `logs/memory.json`).
+  Before the first full start, a start Splash refused teaches it too: Splash's memory plan then names its "minimum
+  required", and the plugin tries again at once with that figure. `memory_gb` is not taken as the need -- it is only
+  the most Splash may take;
 - when a full start likely won't fit (less free than it took plus the 2 GB Splash keeps for macOS), starts a model
   with routed experts (names like `-35B-A3B`) with **`--expert-memory`**: Splash then streams the experts from their
   files instead of holding all of them -- a bit slower, but it starts. The plugin's status says so. A model without
   routed experts, or a value in its `args`, is left as it is;
 - when even that wouldn't leave 4 GB for the experts, waits up to 20 s for memory and otherwise answers at once, in
-  one line, how much is needed and how much is free -- without starting Splash;
+  one line, how much is needed and how much is free -- without starting Splash. The figure named is the least a start
+  needs: for a model with routed experts the part besides them (learned, but at least 30 % of a full start: one
+  measured while macOS compressed other programs' memory came out at 1.5 instead of about 4 GB), 4 GB for the experts
+  and the 2 GB reserve;
 - after a start Splash refused for memory, tries again at once with less for the experts, or else only once more
   memory is free (512 MB more within 30 s), at most twice;
 - answers a shortage with **507** (no room, ai-serve's own code for it): ai-serve's gateway doesn't try such a request

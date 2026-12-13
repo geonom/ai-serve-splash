@@ -86,9 +86,10 @@ def find_splash() -> Optional[str]:
 class StartFailed(HTTPException):
     """Splash ended while starting; short_memory = it said it hadn't enough free memory. That one answers 507 (no
     room, ai-serve's own code for it): the gateway doesn't try again at once -- a retry repeats a long start."""
-    def __init__(self, detail: str, short_memory: bool):
+    def __init__(self, detail: str, short_memory: bool, required: Optional[int] = None):
         super().__init__(status_code=507 if short_memory else 503, detail=detail)
         self.short_memory = short_memory
+        self.required = required       # Splash's "minimum required" from its memory plan, when it printed one
 
 
 def free_memory() -> int:
@@ -104,11 +105,11 @@ def load_needs() -> Dict[str, List[int]]:
 
 
 def need_for(m: Dict[str, Any]) -> Optional[int]:
-    """What a start of this model needs free: learned from its earlier starts, else memory_gb, else unknown."""
-    learned = rules.need_of(load_needs().get(m["id"], []))
-    if learned:
-        return learned
-    return int(m["memory_gb"] * 1024 ** 3) if m.get("memory_gb") else None
+    """What a full start of this model needs free: what its full starts took, else what Splash said a refused full
+    start needed at least, else unknown. Not memory_gb: that is the most Splash may take (--max-memory) -- as the
+    need it made every start on a 24 GB Mac stream the experts, so the real need was never learned."""
+    needs = load_needs()
+    return rules.need_of(needs.get(m["id"], [])) or rules.need_of(needs.get(m["id"] + "#required", []))
 
 
 def base_for(m: Dict[str, Any]) -> Optional[int]:
@@ -116,10 +117,13 @@ def base_for(m: Dict[str, Any]) -> Optional[int]:
     return rules.need_of(load_needs().get(m["id"] + "#base", []))
 
 
-def note_need(m: Dict[str, Any], measured: int, experts_gb: Optional[int] = None) -> None:
-    """A start took `measured`: a full one teaches the need, one with --expert-memory the part besides the experts."""
+def note_need(m: Dict[str, Any], measured: int, experts_gb: Optional[int] = None, required: bool = False) -> None:
+    """A start took `measured`: a full one teaches the need, one with --expert-memory the part besides the experts;
+    `required`: Splash's own minimum for a full start it refused."""
     needs = load_needs()
-    if experts_gb:
+    if required:
+        needs[m["id"] + "#required"] = rules.learn_need([], measured)
+    elif experts_gb:
         key = m["id"] + "#base"
         needs[key] = rules.learn_need(needs.get(key, []), measured - experts_gb * 1024 ** 3)
     else:
@@ -231,7 +235,7 @@ class Splash:
                 tail = log_tail(40)
                 logger.warning(f"Splash stopped while starting (code {code}); its last lines:\n{tail}")
                 detail, short = rules.start_failure(tail, code)
-                raise StartFailed(detail, short)
+                raise StartFailed(detail, short, rules.required_of(log_tail(120)) if short else None)
             if await self.ready_now():
                 return
             await asyncio.sleep(1.0)
@@ -331,9 +335,10 @@ class Splash:
             # a full start likely won't fit: Splash streams the routed experts instead (rules.expert_budget)
             experts = rules.expert_budget(m, free_memory(), need, base_for(m))
             if experts is None:
-                short = await wait_for_memory(need, MEMORY_WAIT_S)
+                short = await wait_for_memory(rules.least_need(m, need, base_for(m)), MEMORY_WAIT_S)
                 if short:                # clearly too little: say so now, not after loading the model for 40 s
                     raise StartFailed(short, True)
+                experts = rules.expert_budget(m, free_memory(), need, base_for(m))   # memory may have freed
             for attempt in range(MEMORY_RETRIES + 1):
                 free_before = free_memory()
                 rid = await self._reserve(m)
@@ -357,6 +362,14 @@ class Splash:
                     if not e.short_memory or attempt == MEMORY_RETRIES:
                         raise
                     self.pid = self.proc = None
+                    if experts is None and e.required and not need_for(m):
+                        # nothing known before: Splash's own minimum for the full start it refused is the need now
+                        note_need(m, e.required, required=True)
+                        need = need_for(m)
+                        logger.info(f"Splash said {m['id']} needs at least {e.required / 1024 ** 3:.1f} GiB")
+                        short = rules.memory_short(free_memory(), rules.least_need(m, need, base_for(m)))
+                        if short:
+                            raise StartFailed(short, True)
                     smaller = rules.expert_budget(m, free_memory(), need, base_for(m))
                     if smaller is not None and (experts is None or smaller < experts):
                         experts = smaller          # less for the experts: tried again at once

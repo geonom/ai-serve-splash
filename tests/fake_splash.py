@@ -1,7 +1,8 @@
 """A stand-in for `splash serve` in the tests (stdlib): answers /ready once FAKE_SPLASH_DELAY seconds passed, and every
 POST under /v1/ with what it received (path, body, the model it serves), as JSON or, for "stream": true, as events.
 FAKE_SPLASH_FAIL=1: exits at once with a line of output, as a Splash that can't load would.
-FAKE_SPLASH_MEMORY_FILE: a file with a number; that many starts end as Splash does when memory is short."""
+FAKE_SPLASH_MEMORY_FILE: a file with a number; that many starts end as Splash does when memory is short (with
+FAKE_SPLASH_REQUIRED: its plan names that many bytes as "minimum required")."""
 import json
 import os
 import socketserver
@@ -21,6 +22,10 @@ if _count and int(open(_count).read() or 0) > 0:
     open(_count, "w").write(str(left - 1))
     for i in range(20):
         print(f"memory plan: line {i} of a long plan", flush=True)
+    if os.environ.get("FAKE_SPLASH_REQUIRED"):
+        n = int(os.environ["FAKE_SPLASH_REQUIRED"])
+        print(f"minimum required: {n} bytes ({n / 1048576:.2f} MiB)", flush=True)
+        print("deficit: 0 bytes (0.00 MiB)", flush=True)
     print("error: not enough free memory to start (3.1 GiB reclaimable, 2048 MiB protected for macOS, system "
           "pressure warning)", flush=True)
     sys.exit(1)

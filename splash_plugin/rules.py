@@ -224,8 +224,8 @@ def _gb(b: float) -> str:
 
 
 def memory_short(available: int, need: Optional[int]) -> Optional[str]:
-    """One line when the Mac clearly hasn't the memory a model needs (less free than it took last time), else None.
-    Close calls are left to Splash, which plans its own memory."""
+    """One line when the Mac clearly hasn't the memory a model needs (`need`: the least it can start with -- see
+    least_need), else None. Close calls are left to Splash, which plans its own memory."""
     if not need or available >= need:
         return None
     return (f"Splash couldn't start: it needs about {_gb(need)} free, {_gb(available)} are -- other programs hold the "
@@ -249,8 +249,42 @@ BASE_SHARE = 0.3              # of a full start, the part outside the routed exp
 _MOE = re.compile(r"-A\d+(?:\.\d+)?B\b", re.IGNORECASE)   # Qwen3.6-35B-A3B: 3B active of 35B -- routed experts
 
 
+_REQUIRED = re.compile(r"^minimum required:\s*(\d+)\s*bytes", re.MULTILINE)
+
+
+def required_of(log: str) -> Optional[int]:
+    """Splash's own figure for a start, from the memory plan it prints when a start fails ("minimum required:
+    15289017344 bytes (14580.75 MiB)", runtime/engine/MemoryPlan.cpp); only from the last start in the log (its
+    lines follow the plugin's "=== " line), or None."""
+    last = (log or "").rsplit("\n=== ", 1)[-1]
+    found = _REQUIRED.findall(last)
+    n = int(found[-1]) if found else 0
+    return n if n >= MIN_LEARNED else None
+
+
 def is_moe(model: str) -> bool:
     return bool(_MOE.search(model or ""))
+
+
+def base_estimate(need: Optional[int], learned: Optional[int]) -> Optional[int]:
+    """The part of a start outside the routed experts: what was learned, but never under BASE_SHARE of the need --
+    a start while macOS compressed other programs' memory measured too little (test Mac: 1.5 GiB beside 3.9 and
+    4.2)."""
+    share = int(need * BASE_SHARE) if need else 0
+    return max(learned or 0, share) or None
+
+
+def streams(m: Dict[str, Any]) -> bool:
+    """Can the plugin start this model with streamed experts? (routed experts, and the owner set no value)"""
+    return is_moe(m.get("model", "")) and "--expert-memory" not in [a.split("=", 1)[0] for a in m.get("args", [])]
+
+
+def least_need(m: Dict[str, Any], need: Optional[int], base: Optional[int]) -> Optional[int]:
+    """The least free memory this model starts with: with streamed experts the part besides them, 4 GB for them and
+    Splash's reserve (test Mac: 3.8 + 4 + 2 = 9.8 GB, where a full start needs 15); otherwise the whole need."""
+    if not need or not streams(m):
+        return need
+    return min(need, (base_estimate(need, base) or 0) + EXPERT_FLOOR_GB * GIB + RESERVE)
 
 
 def expert_budget(m: Dict[str, Any], available: int, need: Optional[int], base: Optional[int]) -> Optional[int]:
@@ -258,11 +292,11 @@ def expert_budget(m: Dict[str, Any], available: int, need: Optional[int], base: 
     Splash then streams the routed experts from their files instead of holding them all -- a bit slower, but it
     starts (test Mac 2026-12-13: 8G -1.7 GB at -6 % answer speed, 6G -3.4 GB at -15 %, 4G -5.9 GB at -30 %).
     None: it fits, nothing is known, the model has no routed experts, the owner set it, or it would be under 4 GB."""
-    if not need or not is_moe(m.get("model", "")) or "--expert-memory" in [a.split("=", 1)[0] for a in m.get("args", [])]:
+    if not need or not streams(m):
         return None
     if available >= need + RESERVE:
         return None
-    rest = base if base else int(need * BASE_SHARE)
+    rest = base_estimate(need, base) or 0
     gb = int((available - RESERVE - rest) // GIB)
     return gb if gb >= EXPERT_FLOOR_GB else None
 

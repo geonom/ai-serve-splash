@@ -151,7 +151,7 @@ def test_short_memory_is_named_and_tried_again(plugin, monkeypatch, tmp_path):
 
 
 def test_a_clear_shortage_is_told_before_loading(plugin, monkeypatch):
-    """With a need known (learned from an earlier start, or memory_gb), too little free memory is told at once --
+    """With a need known (learned from an earlier start), too little free memory is told at once --
     Splash itself finds out only after loading the model (35-50 s on the test Mac)."""
     free = {"now": 30 * GIB}
     monkeypatch.setattr(plugin, "free_memory", lambda: free["now"])
@@ -258,6 +258,46 @@ def test_a_refused_full_start_is_tried_again_with_streamed_experts(plugin, monke
         r = c.post("/v1/chat/completions", json={"model": "splash-moe", "messages": []})
     assert r.status_code == 200, r.text
     assert "--expert-memory" in r.json()["argv"] and left.read_text() == "0"
+
+
+def test_a_refused_first_start_teaches_the_need(plugin, monkeypatch, tmp_path):
+    """Nothing known yet; the full start is refused and Splash's plan says "minimum required: 15 GB": the plugin
+    keeps that and tries again at once with streamed experts (test Mac 2026-12-13: 8.3 GB free, 507 after 86 s)."""
+    plugin.models_path_for_test.write_text(json.dumps(MOE))
+    monkeypatch.setattr(plugin, "free_memory", lambda: 12 * GIB)
+    left = tmp_path / "left"
+    left.write_text("1")
+    monkeypatch.setenv("FAKE_SPLASH_MEMORY_FILE", str(left))
+    monkeypatch.setenv("FAKE_SPLASH_REQUIRED", str(15 * GIB))
+    with client(plugin) as c:
+        r = c.post("/v1/chat/completions", json={"model": "splash-moe", "messages": []})
+    assert r.status_code == 200, r.text
+    argv = r.json()["argv"]
+    assert argv[argv.index("--expert-memory") + 1] == "5G"          # 12 - 2 reserve - 4.5 (30 % of 15) = 5.5
+    assert plugin.load_needs()["splash-moe#required"] == [15 * GIB]
+
+
+def test_too_little_even_for_streamed_experts_names_that_figure(plugin, monkeypatch):
+    """507 names what a start with streamed experts needs (base -- here 30 % of 15 GB, more than the 3.8 learned --
+    + 4 GB + 2 GB reserve), not the full start's 15 GB."""
+    plugin.models_path_for_test.write_text(json.dumps(MOE))
+    monkeypatch.setattr(plugin, "MEMORY_WAIT_S", 0.1)
+    plugin.note_need({"id": "splash-moe"}, 15 * GIB)
+    plugin.note_need({"id": "splash-moe"}, int(3.8 * GIB) + 4 * GIB, experts_gb=4)
+    monkeypatch.setattr(plugin, "free_memory", lambda: int(8.7 * GIB))
+    with client(plugin) as c:
+        r = c.post("/v1/chat/completions", json={"model": "splash-moe", "messages": []})
+    assert r.status_code == 507 and "10.5 GB" in r.json()["detail"], r.text
+    assert plugin.SPLASH_SERVER.pid is None
+
+
+def test_memory_gb_is_no_need(plugin, monkeypatch):
+    """memory_gb caps Splash (--max-memory); taken as the need, it made every start on a 24 GB Mac stream."""
+    plugin.models_path_for_test.write_text(json.dumps({"models": [dict(MOE["models"][0], memory_gb=15)]}))
+    monkeypatch.setattr(plugin, "free_memory", lambda: int(13.6 * GIB))
+    with client(plugin) as c:
+        r = c.post("/v1/chat/completions", json={"model": "splash-moe", "messages": []})
+    assert r.status_code == 200 and "--expert-memory" not in r.json()["argv"]
 
 
 def test_a_starting_model_is_listed_as_loading(plugin, monkeypatch):

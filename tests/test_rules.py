@@ -152,7 +152,8 @@ def test_short_memory_streams_experts_instead_of_giving_up():
     moe = {"model": "unsloth/Qwen3.6-35B-A3B-GGUF:UD-Q2_K_XL", "args": []}
     # 13 GB free, a full start took 14 GB, about 30 % of it outside the experts: 13 - 2 - 4.2 -> 6 GB for experts
     assert rules.expert_budget(moe, available=13 * GIB, need=14 * GIB, base=None) == 6
-    assert rules.expert_budget(moe, available=13 * GIB, need=14 * GIB, base=4 * GIB) == 7      # learned base
+    assert rules.expert_budget(moe, available=13 * GIB, need=14 * GIB, base=6 * GIB) == 5      # learned base
+    assert rules.expert_budget(moe, available=13 * GIB, need=14 * GIB, base=int(1.5 * GIB)) == 6   # never under 30 %
     assert rules.expert_budget(moe, available=17 * GIB, need=14 * GIB, base=None) is None      # enough: no squeeze
     assert rules.expert_budget(moe, available=9 * GIB, need=14 * GIB, base=None) is None       # under 4 GB: too slow
     assert rules.expert_budget(moe, available=13 * GIB, need=None, base=None) is None          # nothing known
@@ -160,3 +161,26 @@ def test_short_memory_streams_experts_instead_of_giving_up():
     assert rules.expert_budget(dense, available=13 * GIB, need=14 * GIB, base=None) is None    # no routed experts
     own = {**moe, "args": ["--expert-memory", "5G"]}
     assert rules.expert_budget(own, available=13 * GIB, need=14 * GIB, base=None) is None      # the owner's own wins
+
+
+def test_splash_s_minimum_comes_from_the_last_start_only():
+    plan = "minimum dynamic runtime: 1 bytes (0.00 MiB)\nminimum required: 15289017344 bytes (14580.75 MiB)\ndeficit: x"
+    assert rules.required_of(f"=== a\n{plan}\nerror: not enough free memory") == 15289017344
+    assert rules.required_of(f"=== a\n{plan}\n=== b\nerror: no such model") is None
+    assert rules.required_of("minimum required: 12 bytes (0.00 MiB)") is None      # not a model's start
+
+
+def test_the_base_is_never_under_its_share_of_the_need():
+    G = rules.GIB
+    assert rules.base_estimate(14 * G, int(1.5 * G)) == int(14 * G * 0.3)        # measured under memory pressure
+    assert rules.base_estimate(14 * G, int(4.6 * G)) == int(4.6 * G)
+    assert rules.base_estimate(None, None) is None
+
+
+def test_the_least_need_with_streamed_experts():
+    G = rules.GIB
+    moe, dense = {"model": "org/X-35B-A3B"}, {"model": "org/Dense-12B"}
+    assert rules.least_need(moe, 12 * G, int(3.8 * G)) == int(3.8 * G) + 6 * G      # base + 4 GB + 2 GB reserve
+    assert rules.least_need(moe, 15 * G, int(3.8 * G)) == int(15 * G * 0.3) + 6 * G  # 30 % of 15 is more
+    assert rules.least_need(dense, 15 * G, None) == 15 * G
+    assert rules.least_need(dict(moe, args=["--expert-memory", "6G"]), 15 * G, None) == 15 * G
