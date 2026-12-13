@@ -47,6 +47,8 @@ def plugin(tmp_path, monkeypatch, fake_bin):
     monkeypatch.setattr(plugin, "LOG", tmp_path / "logs" / "splash.log")
     monkeypatch.setattr(plugin, "PIDFILE", tmp_path / "logs" / "splash.pid")
     monkeypatch.setattr(plugin, "NEEDS", tmp_path / "logs" / "memory.json")
+    # plenty free, whatever the test machine has (GitHub's macOS runner had 3 GB: the check before a start refused)
+    monkeypatch.setattr(plugin, "free_memory", lambda: 64 * 1024 ** 3)
     monkeypatch.setattr(plugin, "START_TIMEOUT_S", 20)
     monkeypatch.setattr(plugin, "SWITCH_TIMEOUT_S", 3)
     monkeypatch.setattr(plugin, "ASK_GATEWAY", False)
